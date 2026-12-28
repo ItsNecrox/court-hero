@@ -1,0 +1,1352 @@
+import type { CareerState, MatchAttitude, ShotChartPoint, SkillKey, SpecialEventInvite } from '../types/game.ts';
+import { ENERGY_DRINK_PRICE, SHOP_ITEMS, SPONSOR_DEALS } from '../data/items.ts';
+import {
+  COUNTRIES,
+  WORLD_LEAGUES,
+  getActiveLeague,
+  getCountryById,
+  getLeagueById,
+  getLeagueFlagAndRegion,
+  getTeamInCareer,
+} from '../data/leagues.ts';
+import { BADGE_DEFS, INVESTMENTS } from '../data/realism.ts';
+import { FAMILY_STAGE_META, HOUSING_DEFS } from '../data/v5Data.ts';
+import { audio } from '../engine/audio.ts';
+import {
+  acceptTransferOffer,
+  applyEventChoice,
+  buyEnergyDrink,
+  buyInvestment,
+  buyShopItem,
+  consumeEnergyDrink,
+  getMinOvrForLeague,
+  getMvpLeaderboard,
+  getNetWorth,
+  getNextFixtureForPlayer,
+  getScoutingReport,
+  payPrivatePhysioForInjury,
+  performSocialActivity,
+  requestMidSeasonTrade,
+  requestWorldLeagueTransfer,
+  restPlayer,
+  sellInvestment,
+  setMatchAttitude,
+  signSponsorDeal,
+  skipInjuredRound,
+  sortStandings,
+  trainSkill,
+} from '../sim/career.ts';
+import {
+  acceptDraftOffer,
+  advanceFamilyStage,
+  applyPressConferenceChoice,
+  applyRehabPlan,
+  isDerbyMatchup,
+  retireAndStartSecondCareer,
+  runPostRetirementAction,
+  upgradeHousing,
+} from '../sim/v5Systems.ts';
+import {
+  openConfirmResetModal,
+  openDraftNightModal,
+  openEventModal,
+  openHelpModal,
+  openPressConferenceModal,
+  openTransferOffersModal,
+  showToast,
+} from './modals.ts';
+
+export type HubTab = 'matchday' | 'training' | 'shop' | 'league' | 'career';
+
+const SKILL_META: Array<{ key: SkillKey; label: string; desc: string; drillLabel: string }> = [
+  { key: 'threePoint', label: 'Tiro Exterior (3PT)', desc: 'Reduce la dispersión en triples y tiros tras salida de bloqueo.', drillLabel: 'Concurso de Triples' },
+  { key: 'finishing', label: 'Finalización / Media', desc: 'Mejora bandejas, tiros libres, tiros a tablero y eficacia en la pintura.', drillLabel: 'Precisión Media Distancia' },
+  { key: 'passing', label: 'Pase y Visión', desc: 'Aumenta precisión de pases con curva y reduce interceptaciones.', drillLabel: 'Pase con Curva' },
+  { key: 'handling', label: 'Bote y Agilidad', desc: 'Rompe a tu par más rápido en aclarados y contraataques.', drillLabel: 'Circuito de Pase/Bote' },
+  { key: 'athleticism', label: 'Físico y Salto', desc: 'Amplía el rango para mates, alley-oops y velocidad en pista.', drillLabel: 'Muro Atlético' },
+  { key: 'defense', label: 'Defensa y Robo', desc: 'Agranda la ventana verde para tapones y robos clave.', drillLabel: 'Muro Defensivo' },
+];
+
+function formatFollowers(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function renderShotChartSvg(shots: ShotChartPoint[]): string {
+  // SVG half-court mapping: x in [-7.5, 7.5] -> [15, 285], y in [0, 11] -> [18, 210]
+  const mapX = (x: number) => 150 + (x / 7.5) * 135;
+  const mapY = (y: number) => 18 + (Math.min(y, 11.2) / 11.2) * 192;
+
+  const paintShots = shots.filter((s) => Math.hypot(s.x, s.y - 1.575) < 3.4);
+  const midShots = shots.filter((s) => !s.isThree && Math.hypot(s.x, s.y - 1.575) >= 3.4);
+  const threeShots = shots.filter((s) => s.isThree);
+  const pct = (arr: ShotChartPoint[]) =>
+    arr.length > 0 ? `${Math.round((arr.filter((s) => s.made).length / arr.length) * 100)}% (${arr.filter((s) => s.made).length}/${arr.length})` : '—';
+
+  const dots = shots
+    .slice(0, 60)
+    .map((s) => {
+      const cx = mapX(s.x).toFixed(1);
+      const cy = mapY(s.y).toFixed(1);
+      if (s.made) {
+        return `<circle cx="${cx}" cy="${cy}" r="${s.swish ? 4.8 : 4}" fill="#27c96d" stroke="#0f1217" stroke-width="1" />`;
+      }
+      return `<g stroke="#e54d42" stroke-width="1.8"><line x1="${Number(cx) - 3.5}" y1="${Number(cy) - 3.5}" x2="${Number(cx) + 3.5}" y2="${Number(cy) + 3.5}"/><line x1="${Number(cx) + 3.5}" y1="${Number(cy) - 3.5}" x2="${Number(cx) - 3.5}" y2="${Number(cy) + 3.5}"/></g>`;
+    })
+    .join('');
+
+  return `
+    <div style="display:grid;gap:0.75rem;">
+      <svg viewBox="0 0 300 220" style="width:100%;max-width:340px;margin:0 auto;display:block;background:#151922;border:1px solid var(--border-subtle);border-radius:8px;" role="img" aria-label="Mapa de tiro real en media pista">
+        <rect x="15" y="18" width="270" height="190" fill="#232936" stroke="rgba(244,239,230,0.45)" stroke-width="1.5" />
+        <rect x="106" y="18" width="88" height="98" fill="rgba(232,93,34,0.16)" stroke="rgba(244,239,230,0.5)" stroke-width="1.3" />
+        <circle cx="150" cy="116" r="32" fill="none" stroke="rgba(244,239,230,0.45)" stroke-width="1.2" />
+        <path d="M 32 18 L 32 76 A 120 120 0 0 0 268 76 L 268 18" fill="none" stroke="rgba(244,239,230,0.55)" stroke-width="1.4" />
+        <line x1="132" y1="32" x2="168" y2="32" stroke="#f4efe6" stroke-width="2" />
+        <circle cx="150" cy="40" r="6" fill="none" stroke="#e85d22" stroke-width="2" />
+        ${dots}
+      </svg>
+      <div class="live-box-grid">
+        <div class="live-stat-cell"><strong style="font-size:1rem;">${pct(paintShots)}</strong><span>Pintura</span></div>
+        <div class="live-stat-cell"><strong style="font-size:1rem;">${pct(midShots)}</strong><span>Media Dist.</span></div>
+        <div class="live-stat-cell"><strong style="font-size:1rem;color:var(--accent-gold)">${pct(threeShots)}</strong><span>Triples 6,75</span></div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderCareerHub(
+  root: HTMLElement,
+  career: CareerState,
+  initialTab: HubTab,
+  callbacks: {
+    onPlayMatch: () => void;
+    onPlaySpecialEvent: (invite: SpecialEventInvite) => void;
+    onPlayDrill: (skill: SkillKey) => void;
+    onStateChanged: () => void;
+    onResetCareer: () => void;
+  },
+): void {
+  let activeTab: HubTab = initialTab;
+  let explorerFilter: 'ruta' | 'Europa' | 'América' | 'Asia-Oceanía' | 'elite' = 'ruta';
+
+  const paint = () => {
+    const p = career.player;
+    const myCountry = getCountryById(career.countryId);
+
+    // ====== POST-RETIREMENT MODE: HEAD COACH / CLUB PRESIDENT ======
+    if (career.careerStage === 'retired' && career.postRetirement) {
+      const pr = career.postRetirement;
+      const roleTitle = pr.role === 'coach' ? 'Entrenador Jefe' : 'Presidente y Dueño';
+      const starCost = 4500 * pr.tier;
+      const youthCost = 1800 * pr.tier;
+      const arenaCost = 6000 * pr.arenaLevel;
+
+      root.innerHTML = `
+        <header class="topbar">
+          <div class="brand-lockup">
+            <div class="brand-mark">COURT <span>HERO</span></div>
+            <span class="brand-sub">🏛️ Hall of Fame · ${roleTitle} · ${pr.clubName}</span>
+          </div>
+          <div class="topbar-meta">
+            <span class="stat-chip"><span class="label">GOAT</span><strong style="color:var(--accent-gold)">${career.goatScore}</strong></span>
+            <span class="stat-chip money"><span class="label">Presupuesto Club</span>$${pr.budget.toLocaleString('es-ES')}</span>
+            <button type="button" id="hub-reset-btn" class="btn btn-ghost">Nueva Carrera</button>
+          </div>
+        </header>
+
+        <main class="hub-layout">
+          <div class="hub-grid-main">
+            <div style="display:flex;flex-direction:column;gap:1rem;">
+              <section class="next-match-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+                  <div>
+                    <p class="dialog-kicker" style="margin:0 0 0.2rem;color:var(--accent-gold);">SEGUNDA CARRERA · ${roleTitle.toUpperCase()}</p>
+                    <h1 class="panel-title" style="margin:0;font-size:2rem;">${pr.clubName} (${pr.clubCity})</h1>
+                    <p style="margin:0.25rem 0 0;font-size:0.86rem;color:var(--ink-secondary);">${pr.leagueName} · Temporada ${pr.season} en el cargo · Balance histórico ${pr.wins}V-${pr.losses}D</p>
+                  </div>
+                  <div class="team-badge" style="background:${pr.clubPrimaryColor};color:${pr.clubSecondaryColor};width:56px;height:56px;font-size:1.1rem;">#${p.number}</div>
+                </div>
+
+                <div class="live-box-grid" style="grid-template-columns:repeat(4,1fr);">
+                  <div class="live-stat-cell"><strong style="color:var(--accent-swish)">${pr.rosterOvr}</strong><span>Media Club</span></div>
+                  <div class="live-stat-cell"><strong>Nv. ${pr.arenaLevel}/5</strong><span>Pabellón</span></div>
+                  <div class="live-stat-cell"><strong style="color:var(--accent-gold)">${pr.titlesWon}</strong><span>Títulos Cargo</span></div>
+                  <div class="live-stat-cell"><strong>${career.trophies.length}</strong><span>Trofeos Total</span></div>
+                </div>
+
+                <div style="display:grid;gap:0.5rem;">
+                  <span style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--ink-secondary);">Sistema Táctico del Equipo</span>
+                  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-ghost pr-action-btn" data-pr="set_tactic_pace" style="${pr.tactic === 'pace_and_space' ? 'border-color:var(--accent-leather);color:var(--ink-primary);' : ''}">Pace & Space (Triples)</button>
+                    <button type="button" class="btn btn-ghost pr-action-btn" data-pr="set_tactic_grit" style="${pr.tactic === 'grit_defense' ? 'border-color:var(--accent-leather);color:var(--ink-primary);' : ''}">Defensa Férrea Europea</button>
+                    <button type="button" class="btn btn-ghost pr-action-btn" data-pr="set_tactic_pnr" style="${pr.tactic === 'pick_and_roll' ? 'border-color:var(--accent-leather);color:var(--ink-primary);' : ''}">Pick & Roll Clásico</button>
+                  </div>
+                </div>
+
+                <div style="display:flex;gap:0.55rem;flex-wrap:wrap;padding-top:0.45rem;border-top:1px solid var(--border-subtle);">
+                  <button type="button" class="btn btn-secondary pr-action-btn" data-pr="sign_star" ${pr.budget < starCost ? 'disabled' : ''}>Fichar Estrella ($${starCost.toLocaleString('es-ES')} · +3 OVR)</button>
+                  <button type="button" class="btn btn-secondary pr-action-btn" data-pr="develop_youth" ${pr.budget < youthCost ? 'disabled' : ''}>Subir Canterano ($${youthCost.toLocaleString('es-ES')} · +2 OVR)</button>
+                  <button type="button" class="btn btn-secondary pr-action-btn" data-pr="upgrade_arena" ${pr.arenaLevel >= 5 || pr.budget < arenaCost ? 'disabled' : ''}>Ampliar Pabellón ($${arenaCost.toLocaleString('es-ES')})</button>
+                  <button type="button" class="btn btn-primary btn-lg pr-action-btn" data-pr="sim_season" style="margin-left:auto;">Disputar Temporada ${pr.season}</button>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h2 class="panel-title">Diario del Despacho y Crónica</h2>
+                <div style="display:grid;gap:0.45rem;">
+                  ${pr.log.map((line) => `<div style="padding:0.55rem 0.7rem;background:var(--bg-arena);border-radius:6px;font-size:0.84rem;color:var(--ink-primary);">${line}</div>`).join('')}
+                </div>
+              </section>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:1rem;">
+              <section class="panel">
+                <h2 class="panel-title">Dorsales Retirados en el Techo</h2>
+                <div style="display:grid;gap:0.5rem;">
+                  ${career.retiredJerseys
+                    .map(
+                      (rj) => `
+                    <div style="padding:0.65rem 0.8rem;background:var(--bg-arena);border:1px solid var(--accent-gold);border-radius:6px;display:flex;justify-content:space-between;align-items:center;">
+                      <strong>#${rj.number} · ${rj.teamName}</strong>
+                      <span style="font-size:0.78rem;color:var(--accent-gold);">Temp. ${rj.seasonRetired}</span>
+                    </div>`,
+                    )
+                    .join('')}
+                </div>
+              </section>
+              <section class="panel">
+                <h2 class="panel-title">Vitrina Hall of Fame (${career.trophies.length})</h2>
+                <div style="display:grid;gap:0.45rem;max-height:340px;overflow-y:auto;">
+                  ${career.trophies.length === 0
+                    ? `<p style="color:var(--ink-secondary);margin:0;">Consigue títulos dirigiendo a ${pr.clubName} para ampliar tu vitrina eterna.</p>`
+                    : career.trophies
+                        .map(
+                          (tr) => `<div style="padding:0.55rem 0.7rem;background:var(--bg-arena);border-radius:6px;font-size:0.82rem;"><strong style="color:var(--accent-gold)">🏆 ${tr.title}</strong><div style="color:var(--ink-secondary)">${tr.teamName}</div></div>`,
+                        )
+                        .join('')}
+                </div>
+              </section>
+            </div>
+          </div>
+        </main>
+      `;
+
+      root.querySelector('#hub-reset-btn')?.addEventListener('click', () => {
+        audio.uiClick();
+        openConfirmResetModal(callbacks.onResetCareer);
+      });
+      root.querySelectorAll<HTMLButtonElement>('.pr-action-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          audio.uiClick();
+          const res = runPostRetirementAction(career, btn.dataset.pr as Parameters<typeof runPostRetirementAction>[1]);
+          callbacks.onStateChanged();
+          showToast(res.message);
+          paint();
+        });
+      });
+      return;
+    }
+
+    const league = getActiveLeague(career);
+    const { team } = getTeamInCareer(career, career.teamId);
+    const leagueMeta = getLeagueFlagAndRegion(league);
+    const nextFixture = getNextFixtureForPlayer(career);
+    const stageTag = career.careerStage === 'youth' ? `Sub-18 (${p.age}a)` : `${p.age}a`;
+
+    root.innerHTML = `
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark">COURT <span>HERO</span></div>
+          <span class="brand-sub">${leagueMeta.flag} Temp. ${career.season} · ${league.name} · ${stageTag}</span>
+        </div>
+        <div class="topbar-meta">
+          <span class="stat-chip"><span class="label">${myCountry.flag} ${p.position}</span><strong>#${p.number} ${p.name}</strong></span>
+          <span class="stat-chip"><span class="label">OVR</span><strong style="color:var(--accent-swish)">${p.ovr}</strong></span>
+          <span class="stat-chip"><span class="label">Energía</span><strong style="color:${p.energy < 40 ? 'var(--accent-danger)' : 'var(--ink-primary)'}">${p.energy}%</strong></span>
+          <span class="stat-chip"><span class="label">Seguidores</span><strong>${formatFollowers(p.followers)}</strong></span>
+          <span class="stat-chip money"><span class="label">Saldo</span>$${p.money.toLocaleString('es-ES')}</span>
+          <button type="button" id="hub-mute-btn" class="btn btn-ghost">${audio.isMuted() ? 'Audio: OFF' : 'Audio: ON'}</button>
+          <button type="button" id="hub-help-btn" class="btn btn-ghost">Cómo jugar</button>
+          <button type="button" id="hub-reset-btn" class="btn btn-ghost">Nueva</button>
+        </div>
+      </header>
+
+      <main class="hub-layout">
+        <nav class="hub-nav" aria-label="Secciones de carrera">
+          <button type="button" class="tab-btn ${activeTab === 'matchday' ? 'active' : ''}" data-tab="matchday">Jornada y Prensa</button>
+          <button type="button" class="tab-btn ${activeTab === 'training' ? 'active' : ''}" data-tab="training">Entrenamiento 2.5D</button>
+          <button type="button" class="tab-btn ${activeTab === 'shop' ? 'active' : ''}" data-tab="shop">Finanzas y Tienda</button>
+          <button type="button" class="tab-btn ${activeTab === 'league' ? 'active' : ''}" data-tab="league">Ligas del Mundo y MVP</button>
+          <button type="button" class="tab-btn ${activeTab === 'career' ? 'active' : ''}" data-tab="career">Vida, Analítica y Legado</button>
+        </nav>
+
+        <div id="hub-tab-content"></div>
+      </main>
+    `;
+
+    root.querySelector('#hub-mute-btn')?.addEventListener('click', () => {
+      const m = audio.toggleMute();
+      const b = root.querySelector('#hub-mute-btn')!;
+      b.textContent = m ? 'Audio: OFF' : 'Audio: ON';
+    });
+
+    root.querySelector('#hub-help-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      openHelpModal();
+    });
+
+    root.querySelector('#hub-reset-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      openConfirmResetModal(callbacks.onResetCareer);
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        activeTab = btn.dataset.tab as HubTab;
+        paint();
+      });
+    });
+
+    const content = root.querySelector('#hub-tab-content') as HTMLElement;
+    if (activeTab === 'matchday') renderMatchdayTab(content, team.name, nextFixture);
+    else if (activeTab === 'training') renderTrainingTab(content);
+    else if (activeTab === 'shop') renderShopTab(content);
+    else if (activeTab === 'league') renderLeagueTab(content);
+    else renderCareerTab(content);
+
+    if (career.pendingDraft) {
+      openDraftNightModal(career.pendingDraft, (offerId) => {
+        const res = acceptDraftOffer(career, offerId);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    } else if (career.pendingOffers.length > 0) {
+      openTransferOffersModal(
+        career,
+        career.pendingOffers,
+        (offerId) => {
+          if (acceptTransferOffer(career, offerId)) {
+            callbacks.onStateChanged();
+            showToast('¡Nuevo contrato firmado! Arranca la temporada.');
+            paint();
+          }
+        },
+        () => callbacks.onStateChanged(),
+      );
+    } else if (career.pendingPressConference) {
+      openPressConferenceModal(career.pendingPressConference, (choiceId) => {
+        const res = applyPressConferenceChoice(career, choiceId);
+        callbacks.onStateChanged();
+        if (res.message) showToast(res.message);
+        paint();
+      });
+    } else if (career.pendingEvent) {
+      const ev = career.pendingEvent;
+      openEventModal(ev, (choiceId) => {
+        const chosen = applyEventChoice(career, ev, choiceId);
+        callbacks.onStateChanged();
+        if (chosen) showToast(chosen.outcomeText);
+        paint();
+      });
+    }
+  };
+
+  function renderMatchdayTab(
+    container: HTMLElement,
+    teamName: string,
+    nextFixture: ReturnType<typeof getNextFixtureForPlayer>,
+  ): void {
+    const p = career.player;
+    const league = getActiveLeague(career);
+    const physioCost = league.baseSalary * 2;
+    const scouting = getScoutingReport(career);
+    const special = career.pendingSpecialEvent;
+
+    const specialBannerHtml = special
+      ? `
+      <section class="panel" style="border-color:var(--accent-gold);background:linear-gradient(135deg, rgba(230,179,37,0.14), rgba(23,27,34,0.98));display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+        <div>
+          <p class="dialog-kicker" style="color:var(--accent-gold);margin:0 0 0.15rem;">EVENTO ESPECIAL OFICIAL</p>
+          <h2 class="panel-title" style="margin:0 0 0.2rem;font-size:1.5rem;">${special.title}</h2>
+          <p style="margin:0;font-size:0.86rem;color:var(--ink-secondary);">${special.subtitle} · Premio: <strong style="color:var(--accent-gold)">$${special.rewardCash.toLocaleString('es-ES')}</strong></p>
+        </div>
+        <button type="button" id="play-special-event-btn" class="btn btn-gold btn-lg">Disputar Ahora</button>
+      </section>`
+      : '';
+
+    const fibaBracketHtml =
+      career.activeFibaTournament
+        ? (() => {
+            const ft = career.activeFibaTournament;
+            const stageLabel =
+              ft.stage === 'quarterfinal'
+                ? 'Cuartos de Final'
+                : ft.stage === 'semifinal'
+                  ? 'Semifinal'
+                  : ft.stage === 'final'
+                    ? 'Gran Final por el Oro'
+                    : ft.medal
+                      ? `Finalizado · Medalla de ${ft.medal}`
+                      : 'Finalizado';
+            return `
+            <section class="panel" style="border-color:rgba(230,179,37,0.45);">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.55rem;">
+                <h2 class="panel-title" style="margin:0;">🌍 Cuadro Oficial · ${ft.name}</h2>
+                <span style="font-size:0.78rem;color:var(--accent-gold);font-weight:700;">${stageLabel}</span>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.45rem;">
+                ${ft.matches
+                  .map((m) => {
+                    const hc = getCountryById(m.homeCountryId);
+                    const ac = getCountryById(m.awayCountryId);
+                    const isMine = m.homeCountryId === career.countryId || m.awayCountryId === career.countryId;
+                    const st = m.stage === 'quarterfinal' ? 'CF' : m.stage === 'semifinal' ? 'SF' : 'FINAL';
+                    return `
+                    <div style="padding:0.45rem 0.6rem;background:var(--bg-arena);border:1px solid ${isMine ? 'var(--accent-gold)' : 'var(--border-subtle)'};border-radius:6px;font-size:0.78rem;">
+                      <div style="color:var(--ink-muted);font-size:0.7rem;margin-bottom:0.15rem;">${st}</div>
+                      <div style="display:flex;justify-content:space-between;"><span>${hc.flag} ${hc.name}</span><strong>${m.played ? m.homeScore : '-'}</strong></div>
+                      <div style="display:flex;justify-content:space-between;"><span>${ac.flag} ${ac.name}</span><strong>${m.played ? m.awayScore : '-'}</strong></div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>
+            </section>`;
+          })()
+        : '';
+
+    const continentalHtml =
+      career.continentalCampaign && career.continentalCampaign.stage !== 'eliminated'
+        ? (() => {
+            const cc = career.continentalCampaign;
+            const stText =
+              cc.stage === 'champion'
+                ? '🏆 ¡CAMPEÓN FINAL FOUR!'
+                : cc.stage === 'final_four_final'
+                  ? `FINAL FOUR · Final vs ${cc.nextOpponentName} (J${cc.nextMatchDueRound})`
+                  : cc.stage === 'final_four_semi'
+                    ? `FINAL FOUR · Semifinal vs ${cc.nextOpponentName} (J${cc.nextMatchDueRound})`
+                    : `Fase de Grupos (${cc.wins}V-${cc.losses}D) · Próximo: ${cc.nextOpponentName} en J${cc.nextMatchDueRound}`;
+            return `
+            <div style="padding:0.55rem 0.8rem;background:rgba(28,77,140,0.18);border:1px solid rgba(84,168,232,0.35);border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;font-size:0.82rem;">
+              <strong>🇪🇺 Doble Competición · ${cc.name}</strong>
+              <span style="color:var(--accent-gold);">${stText}</span>
+            </div>`;
+          })()
+        : '';
+
+    let matchupHtml = `<p>No quedan partidos en esta temporada. Revisa las ofertas de contrato.</p>`;
+    if (nextFixture) {
+      const home = getTeamInCareer(career, nextFixture.homeTeamId).team;
+      const away = getTeamInCareer(career, nextFixture.awayTeamId).team;
+      const isInjured = p.injuryGamesLeft > 0;
+      const isDerby = isDerbyMatchup(career, nextFixture.homeTeamId, nextFixture.awayTeamId);
+      const intensiveCost = Math.max(200, league.baseSalary);
+      matchupHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+          <div>
+            <p class="dialog-kicker" style="margin:0 0 0.15rem;color:${isDerby ? 'var(--accent-danger)' : 'var(--accent-gold)'};">
+              ${isDerby ? '🔥 DERBI HISTÓRICO (+45% GRADA · DOBLE AFICIÓN) · ' : ''}${nextFixture.isPlayoff ? `PLAYOFFS · ${nextFixture.playoffStage}` : `${league.name} · JORNADA ${nextFixture.round} DE ${league.gamesPerSeason}`}
+            </p>
+            <h1 class="panel-title" style="margin:0;font-size:1.75rem;">${home.arenaName}</h1>
+          </div>
+          <span class="stat-chip"><span class="label">Rol</span><strong>${p.role}</strong></span>
+        </div>
+
+        <div class="matchup-banner">
+          <div class="team-side">
+            <div class="team-badge" style="background:${home.primaryColor};color:${home.secondaryColor}">${home.shortName}</div>
+            <div>
+              <div class="team-name">${home.name}</div>
+              <div class="team-sub">Local · Media ${home.rating}</div>
+            </div>
+          </div>
+          <div class="vs-pill">VS</div>
+          <div class="team-side away">
+            <div>
+              <div class="team-name">${away.name}</div>
+              <div class="team-sub">Visitante · Media ${away.rating}</div>
+            </div>
+            <div class="team-badge" style="background:${away.primaryColor};color:${away.secondaryColor}">${away.shortName}</div>
+          </div>
+        </div>
+
+        ${
+          isInjured
+            ? `<div style="padding:0.8rem;background:rgba(229,77,66,0.14);border:1px solid var(--accent-danger);border-radius:6px;display:grid;gap:0.65rem;">
+                 <div>
+                   <strong>🏥 Parte Médico (${career.injurySeverity === 'major' ? 'Lesión Media/Larga' : 'Molestia Leve'}): ${p.injuryName ?? 'Sobrecarga'}</strong>
+                   <div style="font-size:0.82rem;color:var(--ink-secondary);">Baja estimada: <strong>${p.injuryGamesLeft} partido(s)</strong>. Elige tu Plan de Rehabilitación antes de avanzar:</div>
+                 </div>
+                 <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                   <button type="button" class="btn btn-secondary rehab-btn" data-rehab="rest" ${career.rehabDoneThisRound ? 'disabled' : ''}>Reposo (+28% En)</button>
+                   <button type="button" class="btn btn-gold rehab-btn" data-rehab="intensive" ${career.rehabDoneThisRound || p.money < intensiveCost ? 'disabled' : ''}>Hiperbárica -1p ($${intensiveCost})</button>
+                   <button type="button" class="btn btn-ghost rehab-btn" data-rehab="infiltration" ${career.rehabDoneThisRound ? 'disabled' : ''}>💉 Infiltración (Jugar Hoy · -14% En)</button>
+                   <button type="button" id="pay-physio-btn" class="btn btn-gold">Alta Total ($${physioCost})</button>
+                   <button type="button" id="skip-injured-btn" class="btn btn-primary">Simular desde la Grada</button>
+                 </div>
+               </div>`
+            : `<div style="display:flex;flex-direction:column;gap:0.65rem;">
+                 <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
+                   <span style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-secondary);">Actitud Táctica · Riesgo lesión: ${scouting.injuryRiskPct}%</span>
+                   <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                     ${(
+                       [
+                         ['conservative', 'Conservador (-Energía)'],
+                         ['balanced', 'Equilibrado'],
+                         ['all_out', 'A Tope (+Acierto / +Fatiga)'],
+                       ] as Array<[MatchAttitude, string]>
+                     )
+                       .map(
+                         ([att, lbl]) => `
+                       <button type="button" class="btn btn-ghost att-btn" data-att="${att}" style="${career.attitude === att ? 'border-color:var(--accent-leather);color:var(--ink-primary);background:rgba(232,93,34,0.16);' : ''}">${lbl}</button>`,
+                       )
+                       .join('')}
+                   </div>
+                 </div>
+
+                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;padding-top:0.35rem;border-top:1px solid var(--border-subtle);">
+                   <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+                     <button type="button" id="drink-energy-btn" class="btn btn-secondary" ${p.energyDrinks <= 0 || p.energy >= 98 ? 'disabled' : ''}>⚡ Beber Isotónica (${p.energyDrinks})</button>
+                     <button type="button" id="buy-drink-btn" class="btn btn-ghost">+⚡ ($${ENERGY_DRINK_PRICE})</button>
+                   </div>
+                   <button type="button" id="play-next-match-btn" class="btn btn-primary btn-lg">
+                     Saltar a la Pista
+                   </button>
+                 </div>
+               </div>`
+        }
+      `;
+    }
+
+    const relBar = (label: string, val: number) => `
+      <div class="meter-row">
+        <span>${label}</span>
+        <div class="meter-track"><div class="meter-fill ${val >= 70 ? 'good' : val < 40 ? 'low' : 'gold'}" style="width:${val}%"></div></div>
+        <span class="meter-val">${val}</span>
+      </div>`;
+
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:1rem;">
+        ${specialBannerHtml}
+        ${fibaBracketHtml}
+        ${continentalHtml}
+        <div class="hub-grid-main">
+          <div style="display:flex;flex-direction:column;gap:1rem;">
+            <section class="next-match-card">${matchupHtml}</section>
+
+            <section class="panel">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.65rem;flex-wrap:wrap;gap:0.5rem;">
+                <h2 class="panel-title" style="margin:0;">Vida Personal y Vestuario</h2>
+                <span style="font-size:0.78rem;color:var(--ink-secondary);">${career.socialUsedThisRound ? 'Actividad completada esta jornada' : '1 actividad disponible antes del partido'}</span>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.55rem;">
+                <button type="button" class="btn btn-secondary social-btn" data-social="partner_date" style="flex-direction:column;gap:0.15rem;padding:0.55rem 0.65rem;" ${career.socialUsedThisRound || p.money < 140 ? 'disabled' : ''}>
+                  <span>Cita Pareja</span>
+                  <span style="font-size:0.74rem;color:var(--accent-gold);">-$140 · +14 Pareja</span>
+                </button>
+                <button type="button" class="btn btn-secondary social-btn" data-social="team_dinner" style="flex-direction:column;gap:0.15rem;padding:0.55rem 0.65rem;" ${career.socialUsedThisRound || p.money < 180 ? 'disabled' : ''}>
+                  <span>Cena de Equipo</span>
+                  <span style="font-size:0.74rem;color:var(--accent-gold);">-$180 · +12 Quím.</span>
+                </button>
+                <button type="button" class="btn btn-secondary social-btn" data-social="fan_autographs" style="flex-direction:column;gap:0.15rem;padding:0.55rem 0.65rem;" ${career.socialUsedThisRound ? 'disabled' : ''}>
+                  <span>Firma Autógrafos</span>
+                  <span style="font-size:0.74rem;color:var(--accent-swish);">-6% En · +11 Afición</span>
+                </button>
+                <button type="button" class="btn btn-secondary social-btn" data-social="coach_film" style="flex-direction:column;gap:0.15rem;padding:0.55rem 0.65rem;" ${career.socialUsedThisRound ? 'disabled' : ''}>
+                  <span>Vídeo con Míster</span>
+                  <span style="font-size:0.74rem;color:var(--accent-swish);">-6% En · +10 Entren.</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.7rem;">
+                <h2 class="panel-title" style="margin:0;">CourtFeed · Prensa y Redes</h2>
+                <span style="font-size:0.78rem;color:var(--accent-gold);font-weight:600;">${formatFollowers(p.followers)} seguidores</span>
+              </div>
+              <div style="display:grid;gap:0.55rem;max-height:260px;overflow-y:auto;">
+                ${career.socialFeed
+                  .slice(0, 6)
+                  .map(
+                    (post) => `
+                  <article style="padding:0.65rem 0.75rem;background:var(--bg-arena);border-radius:6px;border-left:3px solid ${
+                    post.role === 'press'
+                      ? 'var(--accent-leather)'
+                      : post.role === 'national'
+                        ? 'var(--accent-gold)'
+                        : post.role === 'scout'
+                          ? 'var(--accent-swish)'
+                          : 'var(--border-strong)'
+                  };">
+                    <div style="display:flex;justify-content:space-between;font-size:0.76rem;color:var(--ink-secondary);margin-bottom:0.2rem;">
+                      <span><strong style="color:var(--ink-primary)">${post.author}</strong> ${post.handle}</span>
+                      <span>${post.roundLabel}</span>
+                    </div>
+                    <p style="margin:0;font-size:0.84rem;color:var(--ink-primary);">${post.text}</p>
+                    <div style="margin-top:0.25rem;font-size:0.74rem;color:var(--ink-muted);">♥ ${post.likes.toLocaleString('es-ES')}</div>
+                  </article>`,
+                  )
+                  .join('')}
+              </div>
+            </section>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:1rem;">
+            <section class="panel">
+              <h2 class="panel-title">Las 5 Relaciones + Estado</h2>
+              <div class="meter-list">
+                ${relBar('Entrenador', p.relationships.coach)}
+                ${relBar('Compañeros', p.relationships.teammates)}
+                ${relBar('Afición', p.relationships.fans)}
+                ${relBar('Agente', p.relationships.agent)}
+                ${relBar('Pareja', p.relationships.partner)}
+                ${relBar('Energía', p.energy)}
+                ${relBar('Moral', p.morale)}
+              </div>
+            </section>
+
+            <section class="panel">
+              <h2 class="panel-title">Informe de Ojeadores</h2>
+              <div style="font-size:0.98rem;font-weight:700;color:var(--accent-gold);margin-bottom:0.25rem;">${scouting.projection}</div>
+              <p style="margin:0 0 0.7rem;font-size:0.83rem;color:var(--ink-secondary);">${scouting.tierNote}</p>
+              <div class="live-box-grid">
+                <div class="live-stat-cell"><strong style="font-size:1.05rem;">${scouting.formLabel}</strong><span>Forma</span></div>
+                <div class="live-stat-cell"><strong style="font-size:1.05rem;">${career.nationalCaps}</strong><span>FIBA ${getCountryById(career.countryId).id.toUpperCase()}</span></div>
+                <div class="live-stat-cell"><strong style="font-size:1.05rem;color:var(--accent-gold)">$${getNetWorth(career).toLocaleString('es-ES')}</strong><span>Patrimonio</span></div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <h2 class="panel-title">Últimos Resultados</h2>
+              ${
+                career.recentMatches.length === 0
+                  ? `<p style="color:var(--ink-secondary);margin:0;font-size:0.88rem;">Aún no has debutado esta temporada con ${teamName}.</p>`
+                  : `<div style="display:grid;gap:0.45rem;">
+                      ${career.recentMatches
+                        .slice(0, 4)
+                        .map((m) => {
+                          const won = m.teamScore > m.oppScore;
+                          return `
+                          <div style="display:flex;justify-content:space-between;align-items:center;padding:0.48rem 0.65rem;background:var(--bg-arena);border-radius:6px;border-left:3px solid ${won ? 'var(--accent-swish)' : 'var(--accent-danger)'};font-size:0.8rem;">
+                            <span><strong>${won ? 'V' : 'D'} ${m.teamScore}-${m.oppScore}</strong> ${m.isHome ? 'vs' : '@'} ${m.opponentName}</span>
+                            <span style="color:var(--accent-gold)">${m.box.points}p · ${'★'.repeat(m.stars)}</span>
+                          </div>`;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            </section>
+          </div>
+        </div>
+      </div>
+    `;
+
+    container.querySelector('#play-special-event-btn')?.addEventListener('click', () => {
+      if (!special) return;
+      audio.unlock();
+      audio.whistle();
+      callbacks.onPlaySpecialEvent(special);
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.att-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        setMatchAttitude(career, btn.dataset.att as MatchAttitude);
+        callbacks.onStateChanged();
+        paint();
+      });
+    });
+
+    container.querySelector('#drink-energy-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = consumeEnergyDrink(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelector('#buy-drink-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = buyEnergyDrink(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.rehab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = applyRehabPlan(career, btn.dataset.rehab as 'rest' | 'intensive' | 'infiltration');
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelector('#pay-physio-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = payPrivatePhysioForInjury(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelector('#skip-injured-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = skipInjuredRound(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.social-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = performSocialActivity(
+          career,
+          btn.dataset.social as 'partner_date' | 'team_dinner' | 'fan_autographs' | 'coach_film',
+        );
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelector('#play-next-match-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.whistle();
+      callbacks.onPlayMatch();
+    });
+  }
+
+  function renderTrainingTab(container: HTMLElement): void {
+    const p = career.player;
+    container.innerHTML = `
+      <div class="panel" style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.8rem;">
+        <div>
+          <h2 class="panel-title" style="margin-bottom:0.2rem;">Entrenamiento en Pista 2.5D</h2>
+          <p style="margin:0;color:var(--ink-secondary);font-size:0.88rem;">
+            ${career.trainedThisRound ? 'Ya completaste tu sesión previa a esta jornada. ¡Juega el partido para desbloquear la siguiente!' : 'Juega el minijuego en pista para ganar hasta +4 puntos, haz entreno rápido (+1) o descansa (+26% Energía).'}
+          </p>
+        </div>
+        <button type="button" id="rest-recovery-btn" class="btn btn-gold" ${career.trainedThisRound ? 'disabled' : ''}>
+          Descanso y Fisio (+26% Energía)
+        </button>
+      </div>
+
+      <div class="cards-grid">
+        ${SKILL_META.map(
+          (s) => `
+          <article class="item-card">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.35rem;">
+                <h3>${s.label}</h3>
+                <span class="price-tag">${p.skills[s.key]}</span>
+              </div>
+              <p>${s.desc}</p>
+            </div>
+            <div class="meter-track"><div class="meter-fill ${p.skills[s.key] >= 75 ? 'good' : ''}" style="width:${p.skills[s.key]}%"></div></div>
+            <div class="item-footer" style="flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary drill-skill-btn" data-skill="${s.key}" ${career.trainedThisRound || p.energy < 20 ? 'disabled' : ''}>
+                Jugar ${s.drillLabel}
+              </button>
+              <button type="button" class="btn btn-ghost quick-train-btn" data-skill="${s.key}" ${career.trainedThisRound || p.energy < 20 ? 'disabled' : ''}>
+                Rápido (+1)
+              </button>
+            </div>
+          </article>`,
+        ).join('')}
+      </div>
+    `;
+
+    container.querySelector('#rest-recovery-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const { recovered } = restPlayer(career);
+      callbacks.onStateChanged();
+      showToast(`Recuperación completada: +${recovered}% Energía y +4 Moral.`);
+      paint();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.drill-skill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.unlock();
+        audio.whistle();
+        callbacks.onPlayDrill(btn.dataset.skill as SkillKey);
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.quick-train-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = trainSkill(career, btn.dataset.skill as SkillKey, 0);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+  }
+
+  function renderShopTab(container: HTMLElement): void {
+    const p = career.player;
+    const league = getActiveLeague(career);
+    const netWorth = getNetWorth(career);
+    const groups: Array<{ key: 'gear' | 'staff' | 'lifestyle'; title: string }> = [
+      { key: 'gear', title: 'Equipamiento Técnico' },
+      { key: 'staff', title: 'Cuerpo Técnico y Agencia' },
+      { key: 'lifestyle', title: 'Estilo de Vida y Marca Personal' },
+    ];
+
+    const financeBanner = `
+      <section class="panel" style="margin-bottom:1.2rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.8rem;">
+        <div>
+          <h2 class="panel-title" style="margin:0 0 0.2rem;">Gestión Financiera Real</h2>
+          <p style="margin:0;font-size:0.85rem;color:var(--ink-secondary);">
+            Ficha: <strong>$${p.salaryPerGame}/p</strong> + <strong>$${p.pointBonus}/pto</strong> · Retención agente (8%) + IRPF (14%) aplicada en nómina.
+          </p>
+        </div>
+        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+          <span class="stat-chip money"><span class="label">Efectivo</span>$${p.money.toLocaleString('es-ES')}</span>
+          <span class="stat-chip"><span class="label">Patrimonio Neto</span><strong style="color:var(--accent-swish)">$${netWorth.toLocaleString('es-ES')}</strong></span>
+        </div>
+      </section>
+    `;
+
+    const investmentsHtml = `
+      <section style="margin-bottom:1.35rem;">
+        <h2 class="panel-title">Inversiones y Negocios (Dividendos por Jornada)</h2>
+        <div class="cards-grid">
+          ${INVESTMENTS.map((inv) => {
+            const owned = p.investments.find((o) => o.id === inv.id);
+            const canAfford = p.money >= inv.cost;
+            return `
+            <article class="item-card">
+              <div>
+                <div style="font-size:0.74rem;text-transform:uppercase;color:var(--accent-leather);font-weight:700;">${inv.sector}</div>
+                <h3>${inv.name}</h3>
+                <p style="margin-top:0.3rem;">${inv.description}</p>
+              </div>
+              <div class="item-effect">
+                ${
+                  owned
+                    ? `Valor actual: $${owned.currentValue.toLocaleString('es-ES')} · Ganado: +$${owned.totalEarned.toLocaleString('es-ES')}`
+                    : `~+$${inv.baseReturnPerGame}/partido${inv.fanBonusPerGame ? ` · +${inv.fanBonusPerGame} Afición/p` : ''}`
+                }
+              </div>
+              <div class="item-footer">
+                <span class="price-tag">$${(owned ? owned.currentValue : inv.cost).toLocaleString('es-ES')}</span>
+                ${
+                  owned
+                    ? `<button type="button" class="btn btn-secondary sell-inv-btn" data-inv="${inv.id}">Vender</button>`
+                    : `<button type="button" class="btn btn-gold buy-inv-btn" data-inv="${inv.id}" ${!canAfford ? 'disabled' : ''}>${canAfford ? 'Invertir' : 'Sin saldo'}</button>`
+                }
+              </div>
+            </article>`;
+          }).join('')}
+        </div>
+      </section>
+    `;
+
+    const sponsorsHtml = `
+      <section style="margin-bottom:1.35rem;">
+        <h2 class="panel-title">Contratos de Patrocinio ${p.activeSponsor ? `· Activo: ${p.activeSponsor.brand} (${p.activeSponsor.gamesLeft} part. restantes)` : ''}</h2>
+        <div class="cards-grid">
+          ${SPONSOR_DEALS.map((deal) => {
+            const active = p.activeSponsor?.dealId === deal.id;
+            const unlocked = league.tier >= deal.minTier && p.relationships.fans >= deal.minFans;
+            return `
+            <article class="item-card">
+              <div>
+                <h3>${deal.brand} · ${deal.title}</h3>
+                <p style="margin-top:0.3rem;">${deal.description}</p>
+              </div>
+              <div class="item-effect">+$${deal.bonusPerGame}/partido (${deal.durationGames} part.) · Firma: +$${deal.signingCash}</div>
+              <div class="item-footer">
+                <span style="font-size:0.78rem;color:var(--ink-secondary);">Req: Afición ${deal.minFans}+ · Niv. ${deal.minTier}+</span>
+                <button type="button" class="btn ${active ? 'btn-ghost' : 'btn-gold'} sign-sponsor-btn" data-deal="${deal.id}" ${active || !unlocked ? 'disabled' : ''}>
+                  ${active ? 'Activo ✓' : unlocked ? 'Firmar' : 'Bloqueado'}
+                </button>
+              </div>
+            </article>`;
+          }).join('')}
+        </div>
+      </section>
+    `;
+
+    container.innerHTML =
+      financeBanner +
+      investmentsHtml +
+      sponsorsHtml +
+      groups
+        .map(
+          (g) => `
+          <section style="margin-bottom:1.35rem;">
+            <h2 class="panel-title">${g.title}</h2>
+            <div class="cards-grid">
+              ${SHOP_ITEMS.filter((i) => i.category === g.key)
+                .map((item) => {
+                  const owned = p.ownedItems.includes(item.id);
+                  const canAfford = p.money >= item.price;
+                  return `
+                  <article class="item-card">
+                    <div>
+                      <h3>${item.name}</h3>
+                      <p style="margin-top:0.35rem;">${item.description}</p>
+                    </div>
+                    <div class="item-effect">${item.effectText}</div>
+                    <div class="item-footer">
+                      <span class="price-tag">$${item.price.toLocaleString('es-ES')}</span>
+                      <button type="button" class="btn ${owned ? 'btn-ghost' : 'btn-primary'} buy-item-btn" data-item="${item.id}" ${owned || !canAfford ? 'disabled' : ''}>
+                        ${owned ? 'Adquirido ✓' : canAfford ? 'Comprar' : 'Sin saldo'}
+                      </button>
+                    </div>
+                  </article>`;
+                })
+                .join('')}
+            </div>
+          </section>`,
+        )
+        .join('');
+
+    container.querySelectorAll<HTMLButtonElement>('.buy-inv-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = buyInvestment(career, btn.dataset.inv!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.sell-inv-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = sellInvestment(career, btn.dataset.inv!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.sign-sponsor-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = signSponsorDeal(career, btn.dataset.deal!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.buy-item-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = buyShopItem(career, btn.dataset.item!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+  }
+
+  function renderLeagueTab(container: HTMLElement): void {
+    const league = getActiveLeague(career);
+    const myTeam = getTeamInCareer(career, career.teamId).team;
+    const myCountry = getCountryById(career.countryId);
+    const sorted = sortStandings(career.standings);
+    const mvpBoard = getMvpLeaderboard(career);
+
+    const allLeagues = Object.values(WORLD_LEAGUES);
+    const filteredLeagues = (() => {
+      if (explorerFilter === 'ruta') {
+        const ids = Array.from(
+          new Set([myCountry.startLeagueId, myCountry.topLeagueId, career.leagueId, 'euroleague', 'nba_pro']),
+        );
+        return ids.map((id) => getLeagueById(id));
+      }
+      if (explorerFilter === 'elite') {
+        return allLeagues.filter((lg) => lg.id === 'euroleague' || lg.id === 'nba_pro' || lg.tier >= 3);
+      }
+      return allLeagues.filter((lg) => {
+        if (lg.id === 'euroleague' || lg.id === 'nba_pro') return false;
+        const c = COUNTRIES.find((co) => co.id === lg.countryId);
+        return c?.region === explorerFilter;
+      });
+    })();
+
+    container.innerHTML = `
+      <div class="hub-grid-main">
+        <div style="display:flex;flex-direction:column;gap:1rem;">
+          <section class="panel">
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="standings-caption">
+              <table class="arena-table">
+                <caption id="standings-caption">${getLeagueFlagAndRegion(league).flag} ${league.name} · Temporada ${career.season} (Top ${league.playoffTeams} a Playoffs)</caption>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Equipo</th>
+                    <th class="num">PJ</th>
+                    <th class="num">V</th>
+                    <th class="num">D</th>
+                    <th class="num">PF</th>
+                    <th class="num">PC</th>
+                    <th class="num">DIF</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${sorted
+                    .map((row, idx) => {
+                      const t = getTeamInCareer(career, row.teamId).team;
+                      const diff = row.pointsFor - row.pointsAgainst;
+                      const isMine = row.teamId === career.teamId;
+                      return `
+                      <tr class="${isMine ? 'is-player-team' : ''}">
+                        <td>${idx + 1}${idx < league.playoffTeams ? ' · PO' : ''}</td>
+                        <th>${t.name}${t.id === 'custom_hometown' ? ' 🏠' : ''}</th>
+                        <td class="num">${row.wins + row.losses}</td>
+                        <td class="num"><strong>${row.wins}</strong></td>
+                        <td class="num">${row.losses}</td>
+                        <td class="num">${row.pointsFor}</td>
+                        <td class="num">${row.pointsAgainst}</td>
+                        <td class="num">${diff >= 0 ? `+${diff}` : diff}</td>
+                      </tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="mvp-caption">
+              <table class="arena-table">
+                <caption id="mvp-caption">Carrera al MVP · Estrellas de ${league.shortName}</caption>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Jugador</th>
+                    <th>Club</th>
+                    <th class="num">PTS</th>
+                    <th class="num">AST</th>
+                    <th class="num">REB</th>
+                    <th class="num">VAL MVP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${mvpBoard
+                    .slice(0, 7)
+                    .map(
+                      (row, idx) => `
+                      <tr class="${row.isHero ? 'is-player-team' : ''}">
+                        <td>${idx + 1}</td>
+                        <th>${row.name} (${row.position})</th>
+                        <td>${row.teamShort}</td>
+                        <td class="num"><strong>${row.ppg}</strong></td>
+                        <td class="num">${row.apg}</td>
+                        <td class="num">${row.rpg}</td>
+                        <td class="num" style="color:var(--accent-gold)"><strong>${row.mvpPoints}</strong></td>
+                      </tr>`,
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:1rem;">
+          <section class="panel">
+            <h2 class="panel-title">Quinteto Titular · ${myTeam.name}</h2>
+            <p style="margin:0 0 0.65rem;font-size:0.8rem;color:var(--ink-secondary);">
+              ${myCountry.flag} Origen: <strong>${career.hometown}</strong> · Pabellón: <strong>${myTeam.arenaName}</strong>
+            </p>
+            <div style="display:grid;gap:0.45rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:0.55rem 0.7rem;background:rgba(232,93,34,0.16);border:1px solid var(--accent-leather);border-radius:6px;font-size:0.86rem;">
+                <span><strong>#${career.player.number} ${career.player.name}</strong> (${career.player.position}) · ${career.player.role}</span>
+                <strong style="color:var(--accent-swish)">OVR ${career.player.ovr}</strong>
+              </div>
+              ${career.roster
+                .map(
+                  (tm) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem 0.7rem;background:var(--bg-arena);border-radius:6px;font-size:0.84rem;">
+                  <span><strong>#${tm.number} ${tm.name}</strong> (${tm.position}) · <span style="color:var(--ink-secondary)">${tm.archetype}</span></span>
+                  <strong>OVR ${tm.ovr}</strong>
+                </div>`,
+                )
+                .join('')}
+            </div>
+          </section>
+
+          <section class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem;">
+              <h2 class="panel-title" style="margin:0;">Explorador Mundial · 14 Países</h2>
+              <span style="font-size:0.76rem;color:var(--ink-secondary);">${allLeagues.length} ligas jugables</span>
+            </div>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.75rem;" id="world-filter-bar">
+              ${(
+                [
+                  ['ruta', 'Tu Ruta'],
+                  ['Europa', 'Europa'],
+                  ['América', 'América'],
+                  ['Asia-Oceanía', 'Asia-Oceanía'],
+                  ['elite', 'Élite Top'],
+                ] as const
+              )
+                .map(
+                  ([key, label]) => `
+                <button
+                  type="button"
+                  class="btn ${explorerFilter === key ? 'btn-secondary' : 'btn-ghost'} world-filter-btn"
+                  data-filter="${key}"
+                  style="padding:0.32rem 0.6rem;font-size:0.78rem;${explorerFilter === key ? 'border-color:var(--accent-leather);color:var(--ink-primary);' : ''}"
+                >${label}</button>`,
+                )
+                .join('')}
+            </div>
+            <div style="display:grid;gap:0.5rem;max-height:340px;overflow-y:auto;padding-right:0.2rem;">
+              ${filteredLeagues
+                .map((lg) => {
+                  const meta = getLeagueFlagAndRegion(lg);
+                  const isCurrent = lg.id === career.leagueId;
+                  const minOvr = getMinOvrForLeague(lg.id);
+                  const canTransfer = !isCurrent && !career.inPlayoffs && career.player.ovr >= minOvr;
+                  return `
+                  <div style="padding:0.65rem;border-radius:6px;background:var(--bg-arena);border:1px solid ${isCurrent ? 'var(--accent-leather)' : 'var(--border-subtle)'};display:grid;gap:0.3rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                      <strong style="font-size:0.88rem;">${meta.flag} ${lg.name}</strong>
+                      <span style="font-size:0.76rem;color:var(--accent-gold);">${isCurrent ? 'ACTUAL' : `$${lg.baseSalary}/p · Nv.${lg.tier}`}</span>
+                    </div>
+                    <p style="margin:0;font-size:0.76rem;color:var(--ink-secondary);">${lg.description}</p>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;margin-top:0.15rem;">
+                      <span style="font-size:0.74rem;color:var(--ink-muted);">${lg.teams.length} clubes · ${lg.foulLimit} faltas · OVR ${minOvr}+</span>
+                      ${
+                        isCurrent
+                          ? `<span style="font-size:0.74rem;color:var(--accent-swish);font-weight:700;">En curso</span>`
+                          : `<button type="button" class="btn btn-ghost world-transfer-btn" data-league-id="${lg.id}" ${canTransfer ? '' : 'disabled'} style="padding:0.26rem 0.55rem;font-size:0.75rem;">${career.player.ovr >= minOvr ? 'Fichar Aquí' : `Req. OVR ${minOvr}`}</button>`
+                      }
+                    </div>
+                  </div>`;
+                })
+                .join('')}
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Despacho del Agente</h2>
+            <p style="margin:0 0 0.65rem;font-size:0.84rem;color:var(--ink-secondary);">
+              Pide un traspaso inmediato a otro club de <strong>${league.shortName}</strong> o usa el Explorador Mundial para cruzar fronteras.
+            </p>
+            <button type="button" id="request-trade-btn" class="btn btn-secondary" ${career.inPlayoffs ? 'disabled' : ''}>
+              Pedir Traspaso en ${league.shortName}
+            </button>
+          </section>
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll<HTMLButtonElement>('.world-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        explorerFilter = btn.dataset.filter as typeof explorerFilter;
+        paint();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.world-transfer-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = requestWorldLeagueTransfer(career, btn.dataset.leagueId!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelector('#request-trade-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = requestMidSeasonTrade(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+  }
+
+  function renderCareerTab(container: HTMLElement): void {
+    const ct = career.careerTotals;
+    const p = career.player;
+    const fam = FAMILY_STAGE_META[career.familyStage];
+    const currentHomeDef = HOUSING_DEFS.find((h) => h.tier === career.home.tier) ?? HOUSING_DEFS[0];
+    const myTeam = getTeamInCareer(career, career.teamId).team;
+
+    container.innerHTML = `
+      <div class="hub-grid-main">
+        <div style="display:flex;flex-direction:column;gap:1rem;">
+          <section class="panel">
+            <h2 class="panel-title">🏡 Vida Personal, Vivienda y Familia</h2>
+            <div style="display:grid;gap:0.65rem;">
+              <div style="padding:0.7rem;background:var(--bg-arena);border-radius:6px;border:1px solid var(--border-subtle);">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:0.5rem;flex-wrap:wrap;">
+                  <strong>${currentHomeDef.name} (${career.home.city})</strong>
+                  <span style="font-size:0.78rem;color:var(--accent-swish);">+${currentHomeDef.energyBonus}% En · +${currentHomeDef.moraleBonus} Moral</span>
+                </div>
+                <p style="margin:0.25rem 0 0.55rem;font-size:0.8rem;color:var(--ink-secondary);">${currentHomeDef.description}</p>
+                <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                  ${HOUSING_DEFS.filter((h) => h.cost > 0)
+                    .map((h) => {
+                      const netCost = Math.max(0, h.cost - Math.round(career.home.currentValue * 0.85));
+                      const isSame = career.home.tier === h.tier && career.home.city === myTeam.city;
+                      return `<button type="button" class="btn btn-secondary home-buy-btn" data-home="${h.tier}" ${isSame || p.money < netCost ? 'disabled' : ''} style="font-size:0.78rem;padding:0.35rem 0.65rem;">${isSame ? `✓ ${h.name}` : `Mudarse a ${h.name} ($${netCost.toLocaleString('es-ES')})`}</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>
+
+              <div style="padding:0.7rem;background:var(--bg-arena);border-radius:6px;border:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+                <div>
+                  <strong>❤️ ${fam.label}${career.childrenCount > 0 ? ` · ${career.childrenCount} hijo(s)` : ''}</strong>
+                  <div style="font-size:0.78rem;color:var(--ink-secondary);">Relación Pareja: ${p.relationships.partner}/100 · Moral pasiva +${fam.moralePerGame}/partido</div>
+                </div>
+                <button type="button" id="advance-family-btn" class="btn btn-gold" style="font-size:0.8rem;">
+                  ${fam.nextLabel ? `${fam.nextLabel} ($${fam.nextCost.toLocaleString('es-ES')})` : 'Ampliar Familia ($1.500)'}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Mapa de Tiro de Temporada (Shot Chart)</h2>
+            <p style="margin:0 0 0.7rem;font-size:0.82rem;color:var(--ink-secondary);">
+              Cada lanzamiento en pista queda registrado: <strong style="color:var(--accent-swish)">● Encestado</strong> · <strong style="color:var(--accent-danger)">× Fallado</strong>.
+            </p>
+            ${renderShotChartSvg(career.shotChart)}
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Totales de Carrera · Índice GOAT: ${career.goatScore}</h2>
+            <div class="live-box-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:1rem;">
+              <div class="live-stat-cell"><strong>${ct.games}</strong><span>Partidos</span></div>
+              <div class="live-stat-cell"><strong>${ct.wins}</strong><span>Victorias</span></div>
+              <div class="live-stat-cell"><strong>${ct.points}</strong><span>Puntos</span></div>
+              <div class="live-stat-cell"><strong>${ct.assists}</strong><span>Asist.</span></div>
+              <div class="live-stat-cell"><strong>${ct.rebounds}</strong><span>Rebotes</span></div>
+              <div class="live-stat-cell"><strong>${career.nationalCaps}</strong><span>FIBA ${getCountryById(career.countryId).id.toUpperCase()}</span></div>
+              <div class="live-stat-cell"><strong style="color:var(--accent-gold)">${ct.stars}★</strong><span>Estrellas</span></div>
+              <div class="live-stat-cell"><strong style="color:var(--accent-swish)">${p.ovr}</strong><span>Media OVR</span></div>
+            </div>
+
+            <h3 class="panel-title" style="font-size:1.15rem;">Atributos Actuales</h3>
+            <div class="meter-list">
+              ${SKILL_META.map(
+                (s) => `
+                <div class="meter-row">
+                  <span>${s.label}</span>
+                  <div class="meter-track"><div class="meter-fill ${p.skills[s.key] >= 75 ? 'good' : ''}" style="width:${p.skills[s.key]}%"></div></div>
+                  <span class="meter-val">${p.skills[s.key]}</span>
+                </div>`,
+              ).join('')}
+            </div>
+          </section>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:1rem;">
+          <section class="panel" style="border-color:rgba(230,179,37,0.4);">
+            <h2 class="panel-title">🏛️ Dorsales Retirados y Post-Retirada</h2>
+            ${
+              career.retiredJerseys.length === 0
+                ? `<p style="margin:0 0 0.7rem;font-size:0.82rem;color:var(--ink-secondary);">Juega varias temporadas o gana títulos en un mismo club para ver tu <strong>#${p.number}</strong> colgado en el techo del pabellón.</p>`
+                : `<div style="display:grid;gap:0.4rem;margin-bottom:0.75rem;">
+                    ${career.retiredJerseys
+                      .map(
+                        (rj) => `<div style="padding:0.5rem 0.7rem;background:var(--bg-arena);border:1px solid var(--accent-gold);border-radius:6px;font-size:0.82rem;"><strong>#${rj.number} · ${rj.teamName}</strong> <span style="color:var(--accent-gold)">(Temp. ${rj.seasonRetired})</span></div>`,
+                      )
+                      .join('')}
+                  </div>`
+            }
+            <p style="margin:0 0 0.65rem;font-size:0.82rem;color:var(--ink-secondary);">
+              ¿Listo para colgar las botas e ingresar en el <strong>Hall of Fame</strong>? Sigue tu legado como <strong>Entrenador Jefe</strong> o <strong>Presidente</strong> de ${career.customTeam?.name ?? myTeam.name}:
+            </p>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+              <button type="button" id="retire-coach-btn" class="btn btn-secondary">📋 Retirarme como Entrenador</button>
+              <button type="button" id="retire-president-btn" class="btn btn-gold">🏢 Retirarme como Presidente</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Insignias Desbloqueables (${p.badges.length} / ${BADGE_DEFS.length})</h2>
+            <div style="display:grid;gap:0.55rem;">
+              ${BADGE_DEFS.map((b) => {
+                const unlocked = p.badges.includes(b.id);
+                return `
+                <div style="padding:0.68rem 0.78rem;background:var(--bg-arena);border-radius:6px;border:1px solid ${unlocked ? 'var(--accent-gold)' : 'var(--border-subtle)'};opacity:${unlocked ? '1' : '0.68'};">
+                  <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                    <strong style="color:${unlocked ? 'var(--accent-gold)' : 'var(--ink-primary)'}">${unlocked ? '🏅 ' : '🔒 '}${b.name}</strong>
+                    <span style="font-size:0.74rem;color:var(--accent-swish);">${b.bonusText}</span>
+                  </div>
+                  <div style="font-size:0.78rem;color:var(--ink-secondary);margin-top:0.2rem;">${unlocked ? b.description : `Requisito: ${b.requirementText}`}</div>
+                </div>`;
+              }).join('')}
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Vitrina de Trofeos (${career.trophies.length})</h2>
+            ${
+              career.trophies.length === 0
+                ? `<p style="color:var(--ink-secondary);margin:0;">Gana Playoffs, Copa, Final Four, Mundial FIBA, Juegos Olímpicos o MVP para estrenar tu vitrina.</p>`
+                : `<div style="display:grid;gap:0.6rem;">
+                    ${career.trophies
+                      .map(
+                        (tr) => `
+                        <div style="padding:0.75rem;background:var(--bg-arena);border:1px solid rgba(230,179,37,0.35);border-radius:6px;">
+                          <strong style="color:var(--accent-gold);">🏆 ${tr.title}</strong>
+                          <div style="font-size:0.82rem;color:var(--ink-secondary);">Temporada ${tr.season} · ${tr.teamName}</div>
+                        </div>`,
+                      )
+                      .join('')}
+                  </div>`
+            }
+          </section>
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll<HTMLButtonElement>('.home-buy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = upgradeHousing(career, btn.dataset.home as 'city_penthouse' | 'luxury_villa');
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
+
+    container.querySelector('#advance-family-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = advanceFamilyStage(career);
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelector('#retire-coach-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = retireAndStartSecondCareer(career, 'coach');
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+
+    container.querySelector('#retire-president-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const res = retireAndStartSecondCareer(career, 'president');
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
+  }
+
+  paint();
+}

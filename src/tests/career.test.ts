@@ -1,0 +1,410 @@
+import { describe, expect, it } from 'vitest';
+import { COUNTRIES, WORLD_LEAGUES, getActiveLeague, getTeamInCareer } from '../data/leagues.ts';
+import {
+  CAREER_SCHEMA_VERSION,
+  acceptTransferOffer,
+  applyMatchResult,
+  buyEnergyDrink,
+  buyInvestment,
+  buyShopItem,
+  consumeEnergyDrink,
+  createNewCareer,
+  evaluateBadges,
+  getMvpLeaderboard,
+  getNetWorth,
+  getNextFixtureForPlayer,
+  getScoutingReport,
+  negotiateOffer,
+  performSocialActivity,
+  requestMidSeasonTrade,
+  requestWorldLeagueTransfer,
+  resolveSpecialEvent,
+  sellInvestment,
+  signSponsorDeal,
+  trainSkill,
+} from '../sim/career.ts';
+import { createLiveMatch, recordPlayOutcome } from '../sim/match.ts';
+import { migrateCareerSave } from '../sim/storage.ts';
+
+describe('Career RPG & Live Match Simulation (v4 Global + Hometown Club)', () => {
+  it('ships 14 playable countries and 29 global leagues including EuroLeague and NBA Pro', () => {
+    expect(COUNTRIES.length).toBe(14);
+    expect(Object.keys(WORLD_LEAGUES).length).toBe(29);
+    expect(WORLD_LEAGUES.euroleague).toBeDefined();
+    expect(WORLD_LEAGUES.nba_pro).toBeDefined();
+  });
+
+  it('creates a rookie career with a custom hometown club in any country (e.g. Argentina / Rosario)', () => {
+    const career = createNewCareer({
+      name: 'Manu Ríos',
+      number: 20,
+      position: 'SG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'ar',
+      hometown: 'Rosario',
+      useCustomClub: true,
+      customClubName: 'Rosario Basket Club',
+      customPrimaryColor: '#54a8e8',
+      customSecondaryColor: '#f5f7fa',
+    });
+
+    expect(career.countryId).toBe('ar');
+    expect(career.hometown).toBe('Rosario');
+    expect(career.leagueId).toBe('ar_asc');
+    expect(career.teamId).toBe('custom_hometown');
+    expect(career.customTeam?.name).toBe('Rosario Basket Club');
+    expect(career.customTeam?.arenaName).toBe('Pabellón de Rosario');
+
+    const activeLeague = getActiveLeague(career);
+    expect(activeLeague.teams.some((t) => t.id === 'custom_hometown')).toBe(true);
+    expect(getTeamInCareer(career, 'custom_hometown').team.name).toBe('Rosario Basket Club');
+    expect(career.roster.length).toBe(4);
+    expect(career.roster.every((r) => r.position !== 'SG')).toBe(true);
+    expect(career.socialFeed.length).toBeGreaterThanOrEqual(2);
+    expect(career.rivalStars.length).toBe(activeLeague.teams.length - 1);
+    expect(getScoutingReport(career).projection).toContain('Rosario');
+  });
+
+  it('supports drills, drinks, social life, sponsors, investments, net worth, trades, and world transfers', () => {
+    const career = createNewCareer({
+      name: 'Test Player',
+      number: 11,
+      position: 'SG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Sevilla',
+    });
+    const before3pt = career.player.skills.threePoint;
+    const t1 = trainSkill(career, 'threePoint', 3);
+    expect(t1.gained).toBe(4);
+    expect(career.player.skills.threePoint).toBe(before3pt + 4);
+
+    const drinkBefore = career.player.energy;
+    expect(consumeEnergyDrink(career).ok).toBe(true);
+    expect(career.player.energy).toBeGreaterThan(drinkBefore);
+
+    career.player.money = 5000;
+    expect(buyEnergyDrink(career).ok).toBe(true);
+    expect(buyShopItem(career, 'shoes_grip').ok).toBe(true);
+
+    expect(buyInvestment(career, 'inv_campus').ok).toBe(true);
+    expect(getNetWorth(career)).toBeGreaterThanOrEqual(career.player.money);
+    expect(sellInvestment(career, 'inv_campus').ok).toBe(true);
+
+    const partnerBefore = career.player.relationships.partner;
+    expect(performSocialActivity(career, 'partner_date').ok).toBe(true);
+    expect(career.player.relationships.partner).toBeGreaterThan(partnerBefore);
+
+    career.player.relationships.fans = 65;
+    expect(signSponsorDeal(career, 'sp_local_shop').ok).toBe(true);
+    expect(career.player.activeSponsor?.brand).toBe('Deportes Barrio');
+
+    const oldTeam = career.teamId;
+    expect(requestMidSeasonTrade(career).ok).toBe(true);
+    expect(career.teamId).not.toBe(oldTeam);
+
+    // Direct cross-border transfer to Japan B2 (OVR 55+) should succeed, while NBA Pro (OVR 84+) is gated
+    expect(requestWorldLeagueTransfer(career, 'nba_pro').ok).toBe(false);
+    expect(requestWorldLeagueTransfer(career, 'jp_b2').ok).toBe(true);
+    expect(career.leagueId).toBe('jp_b2');
+  });
+
+  it('records shot chart, paycheck taxes/fees, CourtFeed posts, and unlocks badges', () => {
+    const career = createNewCareer({
+      name: 'Marc Gasolito',
+      number: 33,
+      position: 'C',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Barcelona',
+    });
+    const fixture = getNextFixtureForPlayer(career)!;
+    const league = getActiveLeague(career);
+    const home = getTeamInCareer(career, fixture.homeTeamId).team;
+    const away = getTeamInCareer(career, fixture.awayTeamId).team;
+
+    const match = createLiveMatch({
+      fixture,
+      homeTeam: home,
+      awayTeam: away,
+      playerTeamId: career.teamId,
+      player: career.player,
+      roster: career.roster,
+      league,
+      attitude: 'all_out',
+      seedOffset: 1,
+    });
+
+    while (!match.finished) {
+      recordPlayOutcome(
+        match,
+        {
+          success: true,
+          pointsScored: 3,
+          heroScored: true,
+          heroAssisted: false,
+          heroSteal: false,
+          heroBlock: false,
+          heroRebound: false,
+          turnover: false,
+          andOne: true,
+          swish: true,
+          dunk: true,
+          threePointer: false,
+          freeThrow: false,
+          shotPoint: { x: 0.4, y: 2.1, made: true, isThree: false, swish: true },
+          summary: '2+1 brutal.',
+          ratingDelta: 0.8,
+          bonusAchieved: true,
+        },
+        career.player,
+      );
+    }
+
+    const res = applyMatchResult(career, fixture, match.homeScore, match.awayScore, match.box, match.starsEarned, {
+      shots: match.shots,
+      dunksInMatch: match.dunksInMatch,
+      swishesInMatch: match.swishesInMatch,
+      clutchMade: match.clutchMade,
+    });
+
+    expect(res.paycheck.taxes).toBeGreaterThan(0);
+    expect(res.paycheck.agentFee).toBeGreaterThan(0);
+    expect(res.paycheck.netEarned).toBeGreaterThan(0);
+    expect(career.shotChart.length).toBeGreaterThan(0);
+    expect(career.socialFeed.length).toBeGreaterThan(2);
+    expect(career.player.followers).toBeGreaterThan(1240);
+
+    career.seasonStats.threeMade = 8;
+    const unlocked = evaluateBadges(career);
+    expect(unlocked).toContain('sniper_675');
+
+    const mvpBoard = getMvpLeaderboard(career);
+    expect(mvpBoard.length).toBe(league.teams.length);
+  });
+
+  it('resolves country-specific FIBA national team matches and global cross-border season-end offers', () => {
+    const career = createNewCareer({
+      name: 'Facu Camp',
+      number: 7,
+      position: 'PG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'ar',
+      hometown: 'Córdoba',
+      useCustomClub: true,
+      customClubName: 'CB Córdoba',
+    });
+    career.pendingSpecialEvent = {
+      kind: 'national_fiba',
+      title: '🇦🇷 Convocatoria Selección de Argentina (FIBA)',
+      subtitle: 'Argentina vs España',
+      opponentName: 'España',
+      rewardCash: 1000,
+      trophyTitle: 'Ventana FIBA vs España',
+    };
+    const natRes = resolveSpecialEvent(career, true, '84-78');
+    expect(career.nationalCaps).toBe(1);
+    expect(natRes.message).toContain('Argentina');
+    expect(career.trophies[0].teamName).toContain('Argentina');
+
+    career.player.skills.passing = 86;
+    career.player.skills.threePoint = 84;
+    career.player.skills.handling = 84;
+    career.player.ovr = 84;
+
+    let guard = 0;
+    while (career.pendingOffers.length === 0 && guard < 20) {
+      guard++;
+      const fix = getNextFixtureForPlayer(career)!;
+      const isHome = fix.homeTeamId === career.teamId;
+      applyMatchResult(
+        career,
+        fix,
+        isHome ? 88 : 74,
+        isHome ? 74 : 88,
+        {
+          points: 22,
+          assists: 8,
+          rebounds: 5,
+          steals: 2,
+          blocks: 0,
+          fgMade: 9,
+          fgAttempted: 15,
+          threeMade: 3,
+          threeAttempted: 5,
+          ftMade: 1,
+          ftAttempted: 1,
+          turnovers: 1,
+          fouls: 2,
+          minutes: 32,
+          rating: 8.8,
+        },
+        3,
+      );
+    }
+
+    // Should offer renewal + domestic promotion (ar_lnb) + foreign international offer + elite offer
+    expect(career.pendingOffers.length).toBeGreaterThanOrEqual(3);
+    expect(career.pendingOffers.some((o) => o.leagueId === 'ar_lnb')).toBe(true);
+    expect(career.pendingOffers.some((o) => o.id.startsWith('offer_intl_'))).toBe(true);
+
+    const promoOffer = career.pendingOffers.find((o) => o.leagueId === 'ar_lnb')!;
+    const startPatience = promoOffer.patience;
+    negotiateOffer(career, promoOffer.id, 'salary');
+    expect(promoOffer.patience).toBe(startPatience - 1);
+
+    expect(acceptTransferOffer(career, promoOffer.id)).toBe(true);
+    expect(career.season).toBe(2);
+    expect(career.leagueId).toBe('ar_lnb');
+    expect(career.roster.length).toBe(4);
+  });
+
+  it('migrates legacy v3 saves (cantera/leb/acb/elite) cleanly to v4 global schema', () => {
+    const legacy = createNewCareer({
+      name: 'Old Save',
+      number: 8,
+      position: 'SF',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+    });
+    const fakeV3 = {
+      ...legacy,
+      version: 3,
+      leagueId: 'acb',
+      teamId: 'a_madrid',
+      countryId: undefined,
+      hometown: undefined,
+    } as unknown as Parameters<typeof migrateCareerSave>[0];
+
+    const migrated = migrateCareerSave(fakeV3)!;
+    expect(migrated.version).toBe(CAREER_SCHEMA_VERSION);
+    expect(migrated.leagueId).toBe('es_acb');
+    expect(migrated.countryId).toBe('es');
+    expect(migrated.hometown).toBe('Madrid');
+    expect(migrated.careerStage).toBe('pro');
+    expect(migrated.home.tier).toBe('shared_flat');
+    expect(getActiveLeague(migrated).teams.some((t) => t.id === migrated.teamId)).toBe(true);
+  });
+
+  it('runs Youth (16yo) -> Draft Night Combine -> Pro transition cleanly', async () => {
+    const v5 = await import('../sim/v5Systems.ts');
+    const career = createNewCareer({
+      name: 'Luka Jr',
+      number: 77,
+      position: 'PG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Málaga',
+      startStage: 'youth',
+      useCustomClub: true,
+      customClubName: 'CB Málaga Sur',
+    });
+    expect(career.careerStage).toBe('youth');
+    expect(career.player.age).toBe(16);
+    expect(v5.resolveArenaStyle(career)).toBe('neighborhood');
+
+    career.pendingDraft = v5.generateDraftNightState(career);
+    expect(career.pendingDraft.offers.length).toBe(3);
+    expect(career.pendingDraft.projectedPick).toBeGreaterThanOrEqual(1);
+    expect(career.pendingDraft.projectedPick).toBeLessThanOrEqual(30);
+
+    const draftRes = v5.acceptDraftOffer(career, career.pendingDraft.offers[0].id);
+    expect(draftRes.ok).toBe(true);
+    expect(career.careerStage).toBe('pro');
+    expect(career.player.age).toBeGreaterThanOrEqual(18);
+    expect(career.pendingDraft).toBeNull();
+  });
+
+  it('plays full FIBA tournament bracket (QF -> SF -> Final -> Gold) and Continental Final Four', async () => {
+    const v5 = await import('../sim/v5Systems.ts');
+    const career = createNewCareer({
+      name: 'Pau Leyenda',
+      number: 16,
+      position: 'PF',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Sant Boi',
+      startStage: 'pro',
+    });
+
+    // Full FIBA tournament QF -> SF -> Final
+    career.activeFibaTournament = v5.createFibaTournament(career);
+    career.pendingSpecialEvent = v5.buildFibaTournamentInvite(career);
+    expect(career.activeFibaTournament.stage).toBe('quarterfinal');
+    resolveSpecialEvent(career, true, '88-79', 88, 79);
+    expect(career.activeFibaTournament.stage).toBe('semifinal');
+    resolveSpecialEvent(career, true, '84-80', 84, 80);
+    expect(career.activeFibaTournament.stage).toBe('final');
+    resolveSpecialEvent(career, true, '92-85', 92, 85);
+    expect(career.activeFibaTournament.stage).toBe('completed');
+    expect(career.activeFibaTournament.medal).toBe('Oro');
+    expect(career.trophies.some((t) => t.title.includes('Oro'))).toBe(true);
+
+    // Continental double competition -> Final Four Champion
+    career.leagueId = 'es_acb';
+    career.teamId = 'acb_mad';
+    career.continentalCampaign = v5.createContinentalCampaign(career);
+    expect(career.continentalCampaign).not.toBeNull();
+    career.pendingSpecialEvent = v5.buildContinentalInvite(career);
+    resolveSpecialEvent(career, true, '82-74', 82, 74);
+    career.pendingSpecialEvent = v5.buildContinentalInvite(career);
+    resolveSpecialEvent(career, true, '85-77', 85, 77);
+    expect(career.continentalCampaign?.stage).toBe('final_four_semi');
+    career.pendingSpecialEvent = v5.buildContinentalInvite(career);
+    resolveSpecialEvent(career, true, '81-76', 81, 76);
+    expect(career.continentalCampaign?.stage).toBe('final_four_final');
+    career.pendingSpecialEvent = v5.buildContinentalInvite(career);
+    resolveSpecialEvent(career, true, '89-84', 89, 84);
+    expect(career.continentalCampaign?.stage).toBe('champion');
+    expect(career.trophies.some((t) => t.title.includes('Final Four'))).toBe(true);
+  });
+
+  it('supports Live AI Market, Derbies, Rehab, Press Conferences, Housing, Family, Jersey Retirement & Post-Retirement', async () => {
+    const v5 = await import('../sim/v5Systems.ts');
+    const career = createNewCareer({
+      name: 'Sergio Maestro',
+      number: 23,
+      position: 'SG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Madrid',
+      startStage: 'pro',
+    });
+
+    // Historic derby detection
+    expect(v5.isDerbyMatchup(career, 'acb_mad', 'acb_bar')).toBe(true);
+    expect(v5.isDerbyMatchup(career, 'nba_bos', 'nba_la')).toBe(true);
+
+    // Live AI transfer market
+    const moveHeadline = v5.simulateAiMarketMoves(career);
+    expect(moveHeadline).toContain('TRASPASO IA');
+
+    // Injury rehabilitation plans
+    career.player.injuryName = 'Esguince grado II de tobillo';
+    career.player.injuryGamesLeft = 2;
+    career.injurySeverity = 'major';
+    career.player.money = 12000;
+    expect(v5.applyRehabPlan(career, 'intensive').ok).toBe(true);
+    expect(career.player.injuryGamesLeft).toBe(1);
+    career.rehabDoneThisRound = false;
+    expect(v5.applyRehabPlan(career, 'infiltration').ok).toBe(true);
+    expect(career.player.injuryGamesLeft).toBe(0);
+
+    // Housing upgrade & Family milestones
+    expect(v5.upgradeHousing(career, 'city_penthouse').ok).toBe(true);
+    expect(career.home.tier).toBe('city_penthouse');
+    career.player.relationships.partner = 90;
+    expect(v5.advanceFamilyStage(career).ok).toBe(true);
+    expect(career.familyStage).toBe('dating');
+
+    // Jersey retirement & Post-Retirement President mode
+    const retRes = v5.retireAndStartSecondCareer(career, 'president');
+    expect(retRes.ok).toBe(true);
+    expect(career.careerStage).toBe('retired');
+    expect(career.retiredJerseys.length).toBeGreaterThanOrEqual(1);
+    expect(career.postRetirement?.role).toBe('president');
+
+    expect(v5.runPostRetirementAction(career, 'sign_star').ok).toBe(true);
+    expect(v5.runPostRetirementAction(career, 'sim_season').ok).toBe(true);
+    expect(career.postRetirement?.season).toBe(2);
+  });
+});
