@@ -30,7 +30,8 @@ import {
   stepBallPhysics,
   type BallState,
 } from '../engine/physics.ts';
-import { renderCourtScene, type AimPreview, type FloatingCallout } from '../engine/renderer.ts';
+import type { AimPreview, FloatingCallout } from '../engine/renderer.ts';
+import { CourtStage3D } from '../engine/scene3d.ts';
 import { createPlayScenario } from '../engine/plays.ts';
 import { createLiveMatch, recordPlayOutcome, type LiveMatchState } from '../sim/match.ts';
 import { COUNTRIES, WORLD_LEAGUES, getActiveLeague, getCountryById, getTeamInCareer } from '../data/leagues.ts';
@@ -197,6 +198,7 @@ export function renderMatchView(
             <span class="team-pill"><span id="hud-away-score">${match.awayScore}</span> ${awayTeam.shortName}<span class="dot" style="background:${awayTeam.primaryColor}"></span></span>
           </div>
           <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            <button type="button" id="camera-mode-btn" class="btn btn-ghost" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Cambiar ángulo de cámara 3D">Cámara: Score! Hero</button>
             <button type="button" id="pump-fake-btn" class="btn btn-ghost" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Haz saltar al defensor cercano [Tecla F]">Finta [F]</button>
             <button type="button" id="coach-playbook-btn" class="btn btn-secondary" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Tiempo Muerto: elige el sistema ofensivo">Pizarra (TM)</button>
             <button type="button" id="rewind-play-btn" class="btn btn-gold" style="display:none;padding:0.28rem 0.7rem;font-size:0.82rem;">↺ Repetir Jugada</button>
@@ -221,9 +223,7 @@ export function renderMatchView(
           </div>
         </div>
 
-        <div class="canvas-container" id="court-canvas-wrap">
-          <canvas id="court-canvas" aria-label="Pista de baloncesto 2.5D interactiva"></canvas>
-        </div>
+        <div class="canvas-container" id="court-canvas-wrap"></div>
 
         <div class="play-banner">
           <div>
@@ -253,8 +253,16 @@ export function renderMatchView(
     </main>
   `;
 
-  const canvas = root.querySelector('#court-canvas') as HTMLCanvasElement;
-  const ctx = canvas.getContext('2d')!;
+  const canvasWrap = root.querySelector('#court-canvas-wrap') as HTMLElement;
+  const stage = new CourtStage3D(canvasWrap, {
+    homeColor: homeTeam.primaryColor,
+    awayColor: awayTeam.primaryColor,
+    homeShort: homeTeam.shortName,
+    arenaStyle,
+    isDerby,
+    cameraMode: 'score_hero',
+  });
+  const canvas = stage.getInputCanvas();
   const hudHomeScore = root.querySelector('#hud-home-score') as HTMLElement;
   const hudAwayScore = root.querySelector('#hud-away-score') as HTMLElement;
   const hudPlayNum = root.querySelector('#hud-play-num') as HTMLElement;
@@ -262,6 +270,7 @@ export function renderMatchView(
   const hudRewinds = root.querySelector('#hud-rewinds') as HTMLElement;
   const hudQuarter = root.querySelector('#hud-quarter') as HTMLElement;
   const hudShotClock = root.querySelector('#hud-shotclock') as HTMLElement;
+  const cameraModeBtn = root.querySelector('#camera-mode-btn') as HTMLButtonElement;
   const rewindBtn = root.querySelector('#rewind-play-btn') as HTMLButtonElement;
   const pumpFakeBtn = root.querySelector('#pump-fake-btn') as HTMLButtonElement;
   const coachPlaybookBtn = root.querySelector('#coach-playbook-btn') as HTMLButtonElement;
@@ -273,6 +282,13 @@ export function renderMatchView(
   const starGoalsList = root.querySelector('#star-goals-list') as HTMLElement;
   const pbpList = root.querySelector('#pbp-list') as HTMLElement;
   const muteBtn = root.querySelector('#match-mute-btn') as HTMLButtonElement;
+
+  cameraModeBtn.addEventListener('click', () => {
+    audio.uiClick();
+    const next = stage.getCameraMode() === 'score_hero' ? 'broadcast' : 'score_hero';
+    stage.setCameraMode(next);
+    cameraModeBtn.textContent = next === 'score_hero' ? 'Cámara: Score! Hero' : 'Cámara: TV';
+  });
 
   muteBtn.addEventListener('click', () => {
     const muted = audio.toggleMute();
@@ -329,6 +345,22 @@ export function renderMatchView(
     zoom: 1.0,
     shakeX: 0,
     shakeY: 0,
+  };
+
+  const toScreen = (pos: Vec3): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const sp = stage.projectWorldToScreen(pos.x, pos.y, pos.z);
+      return { x: sp.x, y: sp.y };
+    }
+    return projectCourtToScreen(pos, camera);
+  };
+
+  const toFloor = (localPt: Vec2): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const r = canvas.getBoundingClientRect();
+      return stage.screenToCourtFloor(r.left + localPt.x, r.top + localPt.y);
+    }
+    return screenToCourtFloor(localPt.x, localPt.y, camera);
   };
 
   let dragging = false;
@@ -584,9 +616,9 @@ export function renderMatchView(
     const holder = activePlay.actors.find((a) => a.id === ball.holderId);
     if (!holder || holder.team !== 'offense') return null;
 
-    const rimScreen = projectCourtToScreen(HOOP_POS, camera);
+    const rimScreen = toScreen(HOOP_POS);
     const distToRimPx = Math.hypot(pointerScreen.x - rimScreen.x, pointerScreen.y - rimScreen.y);
-    const floorTarget = screenToCourtFloor(pointerScreen.x, pointerScreen.y, camera);
+    const floorTarget = toFloor(pointerScreen);
     const startBall: Vec3 = { x: holder.pos.x, y: holder.pos.y, z: 1.75 };
 
     // 1. Pass / Curved Pass / Alley-Oop
@@ -595,7 +627,7 @@ export function renderMatchView(
       let bestMatePx = 70;
       for (const a of activePlay.actors) {
         if (a.team !== 'offense' || a.id === holder.id) continue;
-        const ms = projectCourtToScreen({ x: a.pos.x, y: a.pos.y, z: 1.1 }, camera);
+        const ms = toScreen({ x: a.pos.x, y: a.pos.y, z: 1.1 });
         const dPx = Math.hypot(pointerScreen.x - ms.x, pointerScreen.y - ms.y);
         const leadDist = dist2D(floorTarget, a.targetPos);
         const scorePx = Math.min(dPx, leadDist * 30);
@@ -884,7 +916,7 @@ export function renderMatchView(
       lastShotWasFreeThrow = activePlay.kind === 'free_throw';
       lastShotWasThree = !lastShotWasFreeThrow && isThreePointer(holder.pos);
 
-      const rimScreen = projectCourtToScreen(HOOP_POS, camera);
+      const rimScreen = toScreen(HOOP_POS);
       const normErrX = clamp((pointerScreen.x - rimScreen.x) / 95, -1, 1);
       const normErrY = clamp((pointerScreen.y - rimScreen.y) / 95, -1, 1);
       const nearestDef = getNearestDefenderDist(holder.pos);
@@ -1046,7 +1078,7 @@ export function renderMatchView(
     canvas.setPointerCapture(e.pointerId);
     const pt = getCanvasCoords(e);
     strokeScreenPoints = [pt];
-    strokeFloorPoints = [screenToCourtFloor(pt.x, pt.y, camera)];
+    strokeFloorPoints = [toFloor(pt)];
     aim = computeAimPreview(pt);
   };
 
@@ -1056,7 +1088,7 @@ export function renderMatchView(
     const prev = strokeScreenPoints[strokeScreenPoints.length - 1];
     if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 5) {
       strokeScreenPoints.push(pt);
-      strokeFloorPoints.push(screenToCourtFloor(pt.x, pt.y, camera));
+      strokeFloorPoints.push(toFloor(pt));
     }
     aim = computeAimPreview(pt);
   };
@@ -1102,16 +1134,9 @@ export function renderMatchView(
     lastNow = now;
     totalTime += rawDt;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    const cw = Math.max(320, Math.round(rect.width));
-    const ch = Math.max(240, Math.round(rect.height));
-    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-      canvas.width = Math.round(cw * dpr);
-      canvas.height = Math.round(ch * dpr);
-    }
-    camera.width = cw;
-    camera.height = ch;
+    const rect = canvasWrap.getBoundingClientRect();
+    camera.width = Math.max(320, Math.round(rect.width));
+    camera.height = Math.max(240, Math.round(rect.height));
 
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;
@@ -1140,39 +1165,41 @@ export function renderMatchView(
       if (callout.age >= callout.duration) callout = null;
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderCourtScene(ctx, {
-      time: totalTime,
-      actors: activePlay.actors,
-      ball,
-      aim,
-      callout,
-      crowdExcitement,
-      onFireStreak: match.onFireStreak,
-      homeColor: homeTeam.primaryColor,
-      awayColor: awayTeam.primaryColor,
-      arenaName: homeTeam.arenaName,
-      homeShort: homeTeam.shortName,
-      awayShort: awayTeam.shortName,
-      homeScore: match.homeScore,
-      awayScore: match.awayScore,
-      quarter: activePlay.quarter,
-      shotClock,
-      camera,
-      arenaStyle,
-      isDerby,
-      replayActive,
-      defenseTimingWindow:
-        activePlay.kind === 'defense_stop' && !defenseTriggered && !playResolved
-          ? {
-              active: true,
-              progress: defenseProgress,
-              sweetStart: defenseSweetStart,
-              sweetEnd: defenseSweetEnd,
-              targetPos: activePlay.actors.find((a) => a.id === 'opp_driver')?.pos ?? { x: 0, y: 2.5 },
-            }
-          : null,
-    });
+    stage.render(
+      {
+        time: totalTime,
+        actors: activePlay.actors,
+        ball,
+        aim,
+        callout,
+        crowdExcitement,
+        onFireStreak: match.onFireStreak,
+        homeColor: homeTeam.primaryColor,
+        awayColor: awayTeam.primaryColor,
+        arenaName: homeTeam.arenaName,
+        homeShort: homeTeam.shortName,
+        awayShort: awayTeam.shortName,
+        homeScore: match.homeScore,
+        awayScore: match.awayScore,
+        quarter: activePlay.quarter,
+        shotClock,
+        camera,
+        arenaStyle,
+        isDerby,
+        replayActive,
+        defenseTimingWindow:
+          activePlay.kind === 'defense_stop' && !defenseTriggered && !playResolved
+            ? {
+                active: true,
+                progress: defenseProgress,
+                sweetStart: defenseSweetStart,
+                sweetEnd: defenseSweetEnd,
+                targetPos: activePlay.actors.find((a) => a.id === 'opp_driver')?.pos ?? { x: 0, y: 2.5 },
+              }
+            : null,
+      },
+      { isAiming: dragging && !playResolved, dt: rawDt },
+    );
 
     rafId = requestAnimationFrame(stepFrame);
   }
@@ -1192,6 +1219,7 @@ export function renderMatchView(
         recordPlayOutcome(match, outcome, career.player);
         if (match.finished) {
           alive = false;
+          stage.dispose();
           renderPostMatchSummary();
           return;
         }
@@ -1676,5 +1704,6 @@ export function renderMatchView(
     canvas.removeEventListener('pointerup', onPointerUp);
     canvas.removeEventListener('pointercancel', onPointerUp);
     window.removeEventListener('keydown', onKeyDown);
+    stage.dispose();
   };
 }

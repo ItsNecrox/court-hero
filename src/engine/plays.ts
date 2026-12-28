@@ -142,10 +142,23 @@ export function createPlayScenario(params: {
   const mateSpeed = clamp(3.35 * chemistryFactor, 2.75, 4.45);
   const heroSpeed = clamp(3.15 + player.skills.athleticism * 0.018, 3.2, 4.95);
 
+  const parseRgb = (hex: string): [number, number, number] => {
+    const clean = hex.replace('#', '');
+    if (clean.length !== 6) return [128, 128, 128];
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  };
+  const [r1, g1, b1] = parseRgb(team.primaryColor);
+  const [r2, g2, b2] = parseRgb(opponent.primaryColor);
+  const kitClash = Math.hypot(r1 - r2, g1 - g2, b1 - b2) < 145;
+
   const offJersey = team.primaryColor;
   const offAccent = team.secondaryColor;
-  const defJersey = opponent.primaryColor === team.primaryColor ? opponent.secondaryColor : opponent.primaryColor;
-  const defAccent = opponent.primaryColor === team.primaryColor ? opponent.primaryColor : opponent.secondaryColor;
+  const defJersey = kitClash ? '#f2efe9' : opponent.primaryColor;
+  const defAccent = kitClash ? opponent.primaryColor : opponent.secondaryColor;
   const side = seed % 2 === 0 ? 1 : -1;
 
   const makeHero = (

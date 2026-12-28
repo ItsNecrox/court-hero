@@ -8,7 +8,7 @@ import {
 } from '../data/leagues.ts';
 import { audio } from '../engine/audio.ts';
 import { createInitialBall } from '../engine/physics.ts';
-import { renderCourtScene } from '../engine/renderer.ts';
+import { CourtStage3D } from '../engine/scene3d.ts';
 
 const SKIN_OPTIONS = ['#f1c7a4', '#e0a97f', '#c28356', '#8d5533', '#5c341d'];
 const HAIR_OPTIONS = ['#181617', '#4a311f', '#8c6239', '#c99b49', '#d6d4d0'];
@@ -77,7 +77,7 @@ export function renderCreationScreen(
     <header class="topbar">
       <div class="brand-lockup">
         <div class="brand-mark">COURT <span>HERO</span></div>
-        <span class="brand-sub">Carrera Mundial de Baloncesto 2.5D · 14 Países · 29 Ligas</span>
+        <span class="brand-sub">Carrera Mundial de Baloncesto 3D · 14 Países · 29 Ligas</span>
       </div>
     </header>
 
@@ -236,10 +236,8 @@ export function renderCreationScreen(
       </section>
 
       <aside class="panel">
-        <h2 class="panel-title">Vista Previa en Pista 2.5D</h2>
-        <div class="preview-canvas-wrap">
-          <canvas id="preview-court-canvas"></canvas>
-        </div>
+        <h2 class="panel-title">Vista Previa 3D en Pista</h2>
+        <div class="preview-canvas-wrap" id="preview-stage-wrap"></div>
         <div id="preview-pathway" style="margin:0.75rem 0;padding:0.65rem 0.75rem;border-radius:6px;background:var(--bg-arena);border:1px solid var(--border-subtle);font-size:0.82rem;color:var(--ink-secondary);"></div>
         <div id="preview-skills" class="meter-list"></div>
       </aside>
@@ -260,8 +258,7 @@ export function renderCreationScreen(
   const customClubHint = root.querySelector('#custom-club-hint') as HTMLElement;
   const teamLabel = root.querySelector('#start-team-label') as HTMLLabelElement;
   const teamSelect = root.querySelector('#start-team') as HTMLSelectElement;
-  const canvas = root.querySelector('#preview-court-canvas') as HTMLCanvasElement;
-  const ctx = canvas.getContext('2d')!;
+  const previewWrap = root.querySelector('#preview-stage-wrap') as HTMLElement;
 
   const syncCountryUI = (resetCity: boolean) => {
     const country = getCountryById(selectedCountryId);
@@ -448,22 +445,25 @@ export function renderCreationScreen(
   syncCountryUI(false);
   updateMeta();
 
-  // Live animated 2.5D IK character preview loop!
+  // Live animated 3D WebGL Score! Hero character preview loop!
+  const initialStartTeam = getLeagueById(initialCountry.startLeagueId).teams[0];
+  const stage = new CourtStage3D(previewWrap, {
+    homeColor: initialStartTeam.primaryColor,
+    awayColor: initialStartTeam.secondaryColor,
+    homeShort: initialStartTeam.shortName,
+    arenaStyle: 'european',
+    cameraMode: 'preview',
+  });
+
   let rafId = 0;
   let running = true;
   const startTime = performance.now();
+  let lastNow = startTime;
 
   const drawPreview = (now: number) => {
     if (!running) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    const cw = Math.max(300, Math.round(rect.width));
-    const ch = Math.max(220, Math.round(rect.height));
-    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-      canvas.width = Math.round(cw * dpr);
-      canvas.height = Math.round(ch * dpr);
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    lastNow = now;
 
     const t = (now - startTime) / 1000;
     const country = getCountryById(selectedCountryId);
@@ -485,7 +485,7 @@ export function renderCreationScreen(
       number: Number(numInput.value) || 7,
       team: 'offense',
       isHero: true,
-      pos: { x: Math.sin(t * 1.1) * 0.65, y: 6.1 },
+      pos: { x: Math.sin(t * 1.1) * 0.55, y: 6.1 },
       vel: { x: 0, y: 0 },
       targetPos: { x: 0, y: 6.1 },
       z: 0,
@@ -511,34 +511,37 @@ export function renderCreationScreen(
       z: ballHeight,
     });
 
-    renderCourtScene(ctx, {
-      time: t,
-      actors: [heroActor],
-      ball,
-      aim: null,
-      callout: null,
-      crowdExcitement: 0.22,
-      onFireStreak: 0,
-      homeColor: team.primaryColor,
-      awayColor: team.secondaryColor,
-      arenaName: team.arenaName,
-      homeShort: team.shortName,
-      awayShort: country.id.toUpperCase(),
-      homeScore: 0,
-      awayScore: 0,
-      quarter: 1,
-      shotClock: 24,
-      arenaStyle: startStage === 'youth' ? 'neighborhood' : 'european',
-      camera: {
-        width: cw,
-        height: ch,
-        panX: Math.sin(t * 0.6) * 0.5,
-        panY: 0,
-        zoom: 1.08,
-        shakeX: 0,
-        shakeY: 0,
+    stage.render(
+      {
+        time: t,
+        actors: [heroActor],
+        ball,
+        aim: null,
+        callout: null,
+        crowdExcitement: 0.25,
+        onFireStreak: 0,
+        homeColor: team.primaryColor,
+        awayColor: team.secondaryColor,
+        arenaName: team.arenaName,
+        homeShort: team.shortName,
+        awayShort: country.id.toUpperCase(),
+        homeScore: 0,
+        awayScore: 0,
+        quarter: 1,
+        shotClock: 24,
+        arenaStyle: startStage === 'youth' ? 'neighborhood' : 'european',
+        camera: {
+          width: 480,
+          height: 320,
+          panX: Math.sin(t * 0.6) * 0.5,
+          panY: 0,
+          zoom: 1.08,
+          shakeX: 0,
+          shakeY: 0,
+        },
       },
-    });
+      { isAiming: false, dt: rawDt },
+    );
     rafId = requestAnimationFrame(drawPreview);
   };
 
@@ -546,5 +549,6 @@ export function renderCreationScreen(
   return () => {
     running = false;
     cancelAnimationFrame(rafId);
+    stage.dispose();
   };
 }

@@ -18,7 +18,8 @@ import {
   stepBallPhysics,
   type BallState,
 } from '../engine/physics.ts';
-import { renderCourtScene, type AimPreview, type FloatingCallout } from '../engine/renderer.ts';
+import type { AimPreview, FloatingCallout } from '../engine/renderer.ts';
+import { CourtStage3D } from '../engine/scene3d.ts';
 
 const SHOOT_SPOTS: Vec2[] = [
   { x: -5.4, y: 5.1 },
@@ -86,9 +87,7 @@ export function renderTrainingDrillView(
     </header>
 
     <main class="hub-layout" style="max-width:960px;">
-      <div class="canvas-container" style="max-height:60dvh;">
-        <canvas id="drill-canvas" aria-label="Pista de entrenamiento 2.5D"></canvas>
-      </div>
+      <div class="canvas-container" id="drill-stage-wrap" style="max-height:60dvh;"></div>
       <div class="play-banner">
         <div>
           <h2>${drillTitle}</h2>
@@ -104,8 +103,16 @@ export function renderTrainingDrillView(
     onCancel();
   });
 
-  const canvas = root.querySelector('#drill-canvas') as HTMLCanvasElement;
-  const ctx = canvas.getContext('2d')!;
+  const stageWrap = root.querySelector('#drill-stage-wrap') as HTMLElement;
+  const stage = new CourtStage3D(stageWrap, {
+    homeColor: team.primaryColor,
+    awayColor: team.secondaryColor,
+    homeShort: team.shortName,
+    arenaStyle: isAllStar3pt ? 'nba' : 'european',
+    isDerby: isAllStar3pt,
+    cameraMode: 'score_hero',
+  });
+  const canvas = stage.getInputCanvas();
   const hitsEl = root.querySelector('#drill-hits') as HTMLElement;
   const repEl = root.querySelector('#drill-rep') as HTMLElement;
 
@@ -125,6 +132,22 @@ export function renderTrainingDrillView(
   let strokeFloor: Vec2[] = [];
 
   const camera: Camera25D = { width: 840, height: 500, panX: 0, panY: 0, zoom: 1.03, shakeX: 0, shakeY: 0 };
+
+  const toScreen = (pos: Vec3): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const sp = stage.projectWorldToScreen(pos.x, pos.y, pos.z);
+      return { x: sp.x, y: sp.y };
+    }
+    return projectCourtToScreen(pos, camera);
+  };
+
+  const toFloor = (localPt: Vec2): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const r = canvas.getBoundingClientRect();
+      return stage.screenToCourtFloor(r.left + localPt.x, r.top + localPt.y);
+    }
+    return screenToCourtFloor(localPt.x, localPt.y, camera);
+  };
 
   function setupRep(): void {
     repDone = false;
@@ -289,7 +312,7 @@ export function renderTrainingDrillView(
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.8 };
 
     if (mode === 'shoot') {
-      const rimScreen = projectCourtToScreen(HOOP_POS, camera);
+      const rimScreen = toScreen(HOOP_POS);
       const errX = clamp((pt.x - rimScreen.x) / 95, -1, 1);
       const errY = clamp((pt.y - rimScreen.y) / 95, -1, 1);
       const quality = clamp(1 - Math.hypot(errX, errY) * 0.78, 0.2, 0.98);
@@ -359,7 +382,7 @@ export function renderTrainingDrillView(
     canvas.setPointerCapture(e.pointerId);
     const pt = getCoords(e);
     strokeScreen = [pt];
-    strokeFloor = [screenToCourtFloor(pt.x, pt.y, camera)];
+    strokeFloor = [toFloor(pt)];
     aim = computeDrillAim(pt);
   };
 
@@ -367,7 +390,7 @@ export function renderTrainingDrillView(
     if (!dragging) return;
     const pt = getCoords(e);
     strokeScreen.push(pt);
-    strokeFloor.push(screenToCourtFloor(pt.x, pt.y, camera));
+    strokeFloor.push(toFloor(pt));
     aim = computeDrillAim(pt);
   };
 
@@ -383,7 +406,7 @@ export function renderTrainingDrillView(
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.8 };
 
     if (mode === 'shoot') {
-      const rimScreen = projectCourtToScreen(HOOP_POS, camera);
+      const rimScreen = toScreen(HOOP_POS);
       const errX = clamp((pt.x - rimScreen.x) / 95, -1, 1);
       const errY = clamp((pt.y - rimScreen.y) / 95, -1, 1);
       const spread = clamp((95 - career.player.skills[skill]) * 0.0025, 0.02, 0.12);
@@ -465,16 +488,9 @@ export function renderTrainingDrillView(
     lastNow = now;
     t += dt;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    const cw = Math.max(320, Math.round(rect.width));
-    const ch = Math.max(240, Math.round(rect.height));
-    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-      canvas.width = Math.round(cw * dpr);
-      canvas.height = Math.round(ch * dpr);
-    }
-    camera.width = cw;
-    camera.height = ch;
+    const rect = stageWrap.getBoundingClientRect();
+    camera.width = Math.max(320, Math.round(rect.width));
+    camera.height = Math.max(240, Math.round(rect.height));
 
     for (const a of actors) {
       if (a.z > 0 || a.vz !== 0) {
@@ -530,36 +546,41 @@ export function renderTrainingDrillView(
       }
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderCourtScene(ctx, {
-      time: t,
-      actors,
-      ball,
-      aim,
-      callout,
-      crowdExcitement: 0.12,
-      onFireStreak: hits >= 3 ? 2 : 0,
-      homeColor: team.primaryColor,
-      awayColor: team.secondaryColor,
-      arenaName: 'ENTRENAMIENTO PRIVADO',
-      homeShort: team.shortName,
-      awayShort: 'LAB',
-      homeScore: hits,
-      awayScore: totalReps,
-      quarter: 1,
-      shotClock: 24,
-      camera,
-      defenseTimingWindow:
-        mode === 'defend' && !defenseTriggered && !repDone
-          ? {
-              active: true,
-              progress: defenseProgress,
-              sweetStart: 0.52,
-              sweetEnd: 0.78,
-              targetPos: actors.find((a) => a.id === 'driver')?.pos ?? { x: 0, y: 2.5 },
-            }
-          : null,
-    });
+    stage.render(
+      {
+        time: t,
+        actors,
+        ball,
+        aim,
+        callout,
+        crowdExcitement: isAllStar3pt ? 0.62 : 0.14,
+        onFireStreak: hits >= 3 ? 2 : 0,
+        homeColor: team.primaryColor,
+        awayColor: team.secondaryColor,
+        arenaName: isAllStar3pt ? 'ALL-STAR 3PT CONTEST' : 'ENTRENAMIENTO PRIVADO',
+        homeShort: team.shortName,
+        awayShort: isAllStar3pt ? 'ALL' : 'LAB',
+        homeScore: isAllStar3pt ? allStarPoints : hits,
+        awayScore: isAllStar3pt ? allStarTargetPts : totalReps,
+        quarter: 1,
+        shotClock: 24,
+        camera,
+        arenaStyle: isAllStar3pt ? 'nba' : 'european',
+        isDerby: isAllStar3pt,
+        isMoneyball: isAllStar3pt && rep >= totalReps - 2,
+        defenseTimingWindow:
+          mode === 'defend' && !defenseTriggered && !repDone
+            ? {
+                active: true,
+                progress: defenseProgress,
+                sweetStart: 0.52,
+                sweetEnd: 0.78,
+                targetPos: actors.find((a) => a.id === 'driver')?.pos ?? { x: 0, y: 2.5 },
+              }
+            : null,
+      },
+      { isAiming: dragging && !repDone, dt },
+    );
 
     rafId = requestAnimationFrame(frame);
   }
@@ -574,5 +595,6 @@ export function renderTrainingDrillView(
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerup', onUp);
     window.removeEventListener('keydown', onKey);
+    stage.dispose();
   };
 }

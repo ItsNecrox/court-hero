@@ -702,8 +702,9 @@ button {
 .canvas-container {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  max-height: 58dvh;
+  aspect-ratio: 16 / 9;
+  min-height: 350px;
+  max-height: 62dvh;
   background: #0d1016;
   border-radius: var(--radius-md);
   overflow: hidden;
