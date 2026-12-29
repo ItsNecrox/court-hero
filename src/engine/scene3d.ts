@@ -766,69 +766,85 @@ export class CourtStage3D {
       scene.add(coolerGroup);
     }
 
-    // 3. REAL PHOTOGRAPHIC SLOPED 3D STADIUM STANDS (Zero Lego capsules!!)
+    // 3. SEAMLESS CURVED 360° SLOPED 3D STADIUM BOWL (Zero corner seams, continuous packed arena!)
     const crowdTex = getArenaBackdropTexture(style);
-    const backStandTex = crowdTex.clone();
-    backStandTex.needsUpdate = true;
-    backStandTex.repeat.set(isGym ? 1.5 : 1.85, 1);
+    const bowlTex = crowdTex.clone();
+    bowlTex.needsUpdate = true;
+    bowlTex.wrapS = THREE.RepeatWrapping;
+    bowlTex.wrapT = THREE.ClampToEdgeWrapping;
+    bowlTex.repeat.set(isGym ? 5 : 6, 1);
 
-    const sideStandTex = crowdTex.clone();
-    sideStandTex.needsUpdate = true;
-    sideStandTex.repeat.set(1.4, 1);
-
-    // Slight arena lighting tint so the crowd sits naturally in cinema depth behind the bright court!
-    const standBrightness = isGym ? 0xd8d0c6 : isNba ? 0xbec8da : 0xc6cedc;
-    const backStandMat = new THREE.MeshStandardMaterial({
-      map: backStandTex,
+    const standBrightness = isGym ? 0xdad2c8 : isNba ? 0xc0cae0 : 0xc8d0de;
+    const bowlMat = new THREE.MeshStandardMaterial({
+      map: bowlTex,
       color: standBrightness,
       roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.08,
-    });
-    const sideStandMat = new THREE.MeshStandardMaterial({
-      map: sideStandTex,
-      color: standBrightness,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.08,
+      side: THREE.BackSide,
     });
 
-    // Sloped Back Stadium Bowl (tilted 28° like real arena seating risers!)
-    const backBowl = new THREE.Mesh(new THREE.PlaneGeometry(34, 13.5), backStandMat);
-    backBowl.position.set(0, 6.2, -5.6);
-    backBowl.rotation.x = 0.42;
-    scene.add(backBowl);
+    // Smoothly sloped inner stadium bowl (radius flares from 12.2m courtside up to 17.6m upper concourse)
+    const bowlGeo = new THREE.CylinderGeometry(17.6, 12.2, 11.4, 56, 1, true);
+    const stadiumBowl = new THREE.Mesh(bowlGeo, bowlMat);
+    stadiumBowl.scale.set(1.10, 1.0, 0.84);
+    stadiumBowl.position.set(0, 5.4, 5.4);
+    scene.add(stadiumBowl);
 
-    // Sloped Left & Right Stadium Bowls
-    const leftBowl = new THREE.Mesh(new THREE.PlaneGeometry(25, 12.5), sideStandMat);
-    leftBowl.position.set(-13.4, 5.7, 5.5);
-    leftBowl.rotation.order = 'YXZ';
-    leftBowl.rotation.y = Math.PI / 2;
-    leftBowl.rotation.x = 0.42;
-    scene.add(leftBowl);
+    // Architectural dark steel concourse fascia ring + glowing 360° upper-deck LED ribbon!
+    const fasciaRingGeo = new THREE.CylinderGeometry(15.65, 15.35, 0.56, 56, 1, true);
+    const fasciaRing = new THREE.Mesh(
+      fasciaRingGeo,
+      new THREE.MeshStandardMaterial({ color: 0x0b0f18, roughness: 0.45, metalness: 0.65, side: THREE.BackSide }),
+    );
+    fasciaRing.scale.set(1.10, 1.0, 0.84);
+    fasciaRing.position.set(0, 6.75, 5.4);
+    scene.add(fasciaRing);
 
-    const rightBowl = new THREE.Mesh(new THREE.PlaneGeometry(25, 12.5), sideStandMat);
-    rightBowl.position.set(13.4, 5.7, 5.5);
-    rightBowl.rotation.order = 'YXZ';
-    rightBowl.rotation.y = -Math.PI / 2;
-    rightBowl.rotation.x = 0.42;
-    scene.add(rightBowl);
+    const ledRingGeo = new THREE.CylinderGeometry(15.32, 15.26, 0.14, 56, 1, true);
+    const ledRing = new THREE.Mesh(
+      ledRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: isNba ? 0xe6b325 : isGym ? 0xff9a3c : options.homeColor,
+        side: THREE.BackSide,
+      }),
+    );
+    ledRing.scale.set(1.10, 1.0, 0.84);
+    ledRing.position.set(0, 6.72, 5.4);
+    scene.add(ledRing);
 
-    // Dark architectural fascia beam separating lower & upper decks in pro arenas
-    if (!isGym) {
-      const fasciaBeam = new THREE.Mesh(
-        new THREE.BoxGeometry(36, 0.42, 0.35),
-        new THREE.MeshStandardMaterial({ color: 0x0b0e16, roughness: 0.5 }),
+    // Dark architectural arena ceiling dome cap so upper rafters never show empty void
+    const roofCap = new THREE.Mesh(
+      new THREE.CircleGeometry(22, 32),
+      new THREE.MeshStandardMaterial({ color: 0x070a10, roughness: 0.95, side: THREE.DoubleSide }),
+    );
+    roofCap.rotation.x = Math.PI / 2;
+    roofCap.position.set(0, 11.75, 5.0);
+    scene.add(roofCap);
+
+    // Hanging Championship Rafters & Retired Jersey Banners suspended behind the basket!
+    const bannerColors = [options.homeColor, '#e6b325', '#f4efe6', options.homeColor, '#e6b325', options.awayColor];
+    const bannerMatCache = bannerColors.map(
+      (hex) =>
+        new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          roughness: 0.78,
+          metalness: 0.08,
+          side: THREE.DoubleSide,
+        }),
+    );
+    for (let i = 0; i < 6; i++) {
+      const bx = -7.5 + i * 3.0;
+      const banner = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.85), bannerMatCache[i]);
+      banner.position.set(bx, 9.85, -3.1);
+      scene.add(banner);
+      // Gold horizontal trim bar at bottom of banner
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(1.12, 0.07, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0xe6b325, roughness: 0.35, metalness: 0.7 }),
       );
-      fasciaBeam.position.set(0, 6.5, -5.8);
-      scene.add(fasciaBeam);
-
-      const ledStrip = new THREE.Mesh(
-        new THREE.BoxGeometry(35.8, 0.09, 0.38),
-        new THREE.MeshBasicMaterial({ color: isNba ? 0xe6b325 : options.homeColor }),
-      );
-      ledStrip.position.set(0, 6.5, -5.78);
-      scene.add(ledStrip);
+      trim.position.set(bx, 8.92, -3.08);
+      scene.add(trim);
     }
 
     // 4. Twinkling Crowd Camera Flashes (Subtle real-arena stadium atmosphere!)
@@ -1444,45 +1460,151 @@ export class CourtStage3D {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
 
-    // 1. Score! Hero finger-drawn curve highlight
-    if (state.aim?.drawnStroke && state.aim.drawnStroke.length > 2) {
-      ctx.save();
-      ctx.beginPath();
-      for (let i = 0; i < state.aim.drawnStroke.length; i++) {
-        const pt = state.aim.drawnStroke[i];
-        if (i === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
-      ctx.shadowColor =
-        state.aim.quality >= 0.72 ? 'rgba(39, 201, 109, 0.78)' : state.aim.quality >= 0.45 ? 'rgba(230, 179, 37, 0.78)' : 'rgba(229, 77, 66, 0.78)';
-      ctx.shadowBlur = 10;
-      ctx.strokeStyle = 'rgba(248, 245, 239, 0.52)';
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-      ctx.restore();
-
-      const last = state.aim.points[state.aim.points.length - 1];
-      const sp = this.projectWorldToScreen(last.x, last.y, last.z + 0.55);
-      if (sp.visible && state.aim.label) {
+    // 1. Score! Hero finger-drawn curve highlight + NBA 2K Live Shot-Timing Arc Meter + Tactical Badge
+    if (state.aim) {
+      if (state.aim.drawnStroke && state.aim.drawnStroke.length > 2) {
         ctx.save();
-        ctx.font = '700 11.5px "Inter", system-ui, sans-serif';
-        const tw = ctx.measureText(state.aim.label).width + 18;
-        const px = clamp(sp.x - tw * 0.5, 10, w - tw - 10);
-        const py = clamp(sp.y - 22, 10, h - 34);
-        ctx.fillStyle = 'rgba(10, 13, 19, 0.88)';
-        ctx.strokeStyle = state.aim.quality >= 0.7 ? '#27c96d' : state.aim.quality >= 0.45 ? '#e6b325' : '#e54d42';
-        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.roundRect(px, py, tw, 23, 4);
-        ctx.fill();
+        for (let i = 0; i < state.aim.drawnStroke.length; i++) {
+          const pt = state.aim.drawnStroke[i];
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.shadowColor =
+          state.aim.quality >= 0.72
+            ? 'rgba(39, 201, 109, 0.82)'
+            : state.aim.quality >= 0.45
+              ? 'rgba(230, 179, 37, 0.82)'
+              : 'rgba(229, 77, 66, 0.82)';
+        ctx.shadowBlur = 12;
+        ctx.strokeStyle = 'rgba(248, 245, 239, 0.58)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
         ctx.stroke();
-        ctx.fillStyle = '#f4efe6';
+        ctx.restore();
+      }
+
+      // NBA 2K / Score! Hero Curved Shot-Release Timing Arc Meter (Green Sweet Spot!)
+      if (
+        state.aim.kind === 'shot' &&
+        typeof state.aim.timingPhase === 'number' &&
+        typeof state.aim.timingSweetStart === 'number' &&
+        typeof state.aim.timingSweetEnd === 'number'
+      ) {
+        const holder = state.actors.find((a) => a.hasBall) ?? state.actors.find((a) => a.isHero);
+        const anchor = holder
+          ? this.projectWorldToScreen(holder.pos.x, holder.pos.y, 1.95 + holder.z)
+          : { x: w * 0.56, y: h * 0.56, visible: true };
+        const mx = clamp(anchor.x + 68, 86, w - 86);
+        const my = clamp(anchor.y - 24, 96, h - 108);
+        const rad = 46;
+        const startAng = Math.PI * 0.82;
+        const endAng = Math.PI * 0.12; // sweeps upward counterclockwise!
+        const mapAng = (t: number) => lerp(startAng, endAng, clamp(t, 0, 1));
+        const inGreen =
+          state.aim.timingPhase >= state.aim.timingSweetStart &&
+          state.aim.timingPhase <= state.aim.timingSweetEnd;
+
+        ctx.save();
+        // Dark translucent curved backing
+        ctx.lineWidth = 11;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(8, 12, 20, 0.84)';
+        ctx.beginPath();
+        ctx.arc(mx, my, rad, startAng, endAng, true);
+        ctx.stroke();
+
+        // Outer metallic track rim
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+        ctx.beginPath();
+        ctx.arc(mx, my, rad, startAng, endAng, true);
+        ctx.stroke();
+
+        // Glowing EMERALD GREEN Sweet-Spot Release Window!
+        ctx.lineWidth = 8.5;
+        ctx.shadowColor = '#27c96d';
+        ctx.shadowBlur = inGreen ? 16 : 8;
+        ctx.strokeStyle = inGreen ? '#4ade80' : '#27c96d';
+        ctx.beginPath();
+        ctx.arc(
+          mx,
+          my,
+          rad,
+          mapAng(state.aim.timingSweetStart),
+          mapAng(state.aim.timingSweetEnd),
+          true,
+        );
+        ctx.stroke();
+
+        // Live animated progress fill up to timing needle
+        ctx.shadowBlur = 0;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = inGreen ? '#86efac' : '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(mx, my, rad, startAng, mapAng(state.aim.timingPhase), true);
+        ctx.stroke();
+
+        // Bright Release Needle Dot
+        const na = mapAng(state.aim.timingPhase);
+        const nx = mx + Math.cos(na) * rad;
+        const ny = my + Math.sin(na) * rad;
+        ctx.fillStyle = inGreen ? '#ffffff' : '#fde68a';
+        ctx.shadowColor = inGreen ? '#27c96d' : '#f59e0b';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(nx, ny, inGreen ? 6.5 : 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Compact Timing Caption
+        ctx.shadowBlur = 0;
+        ctx.font = '800 10.5px "Barlow Condensed", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(state.aim.label, px + tw * 0.5, py + 11.5);
+        ctx.fillStyle = inGreen ? '#4ade80' : '#f8f5ef';
+        ctx.fillText(inGreen ? '¡SUELTA · VERDE!' : 'TIMING DE TIRO', mx + 20, my + rad + 12);
         ctx.restore();
+      }
+
+      // Dual-Line Tactical Action & Shot Probability Pill
+      const last = state.aim.points[state.aim.points.length - 1];
+      if (last) {
+        const sp = this.projectWorldToScreen(last.x, last.y, last.z + 0.55);
+        if (sp.visible && state.aim.label) {
+          ctx.save();
+          ctx.font = '800 12px "Inter", system-ui, sans-serif';
+          const mainW = ctx.measureText(state.aim.label).width;
+          ctx.font = '600 10.5px "Inter", system-ui, sans-serif';
+          const subText = state.aim.subLabel ?? '';
+          const subW = subText ? ctx.measureText(subText).width : 0;
+          const tw = Math.max(mainW, subW) + 22;
+          const th = subText ? 38 : 24;
+          const px = clamp(sp.x - tw * 0.5, 10, w - tw - 10);
+          const py = clamp(sp.y - th - 10, 56, h - th - 14);
+          const borderCol =
+            state.aim.quality >= 0.72 ? '#27c96d' : state.aim.quality >= 0.45 ? '#e6b325' : '#e54d42';
+
+          ctx.fillStyle = 'rgba(9, 13, 21, 0.90)';
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.roundRect(px, py, tw, th, 6);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '800 12px "Inter", system-ui, sans-serif';
+          ctx.fillStyle = '#f8f5ef';
+          ctx.fillText(state.aim.label, px + tw * 0.5, subText ? py + 13 : py + 12);
+          if (subText) {
+            ctx.font = '600 10.5px "Inter", system-ui, sans-serif';
+            ctx.fillStyle = borderCol;
+            ctx.fillText(subText, px + tw * 0.5, py + 27);
+          }
+          ctx.restore();
+        }
       }
     }
 

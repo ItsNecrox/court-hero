@@ -10,8 +10,11 @@ import {
 import {
   createInitialBall,
   extractStrokeCurve,
+  sampleBouncePassTrajectory,
   sampleTrajectory,
   solveBallisticVelocity,
+  solveBankShotVelocity,
+  solveBouncePassVelocity,
   stepBallPhysics,
 } from '../engine/physics.ts';
 
@@ -114,5 +117,49 @@ describe('3D Basketball Flight, Curve & Rim Physics', () => {
 
     expect(ball.scored).toBe(false);
     expect(ball.missed).toBe(true);
+  });
+
+  it('solves a hardwood bounce pass that rebounds off the floor and reaches the receiver', () => {
+    const start = { x: -2.2, y: 7.5, z: 1.35 };
+    const target = { x: 2.0, y: 4.5, z: 1.25 };
+    const solved = solveBouncePassVelocity(start, target);
+    const preview = sampleBouncePassTrajectory(start, solved.vel, solved.flightTime, 24);
+    expect(preview.some((p) => p.z <= 0.25)).toBe(true);
+
+    const ball = createInitialBall(null, start);
+    ball.mode = 'bounce_pass';
+    ball.vel = { ...solved.vel };
+    ball.flightDuration = solved.flightTime;
+
+    let bounced = false;
+    const steps = Math.ceil(solved.flightTime * 60);
+    for (let i = 0; i < steps; i++) {
+      stepBallPhysics(ball, 1 / 60, {
+        onFloorBounce: () => {
+          bounced = true;
+        },
+      });
+    }
+
+    expect(bounced).toBe(true);
+    expect(ball.bouncedOnFloor).toBe(true);
+    expect(Math.hypot(ball.pos.x - target.x, ball.pos.y - target.y)).toBeLessThan(0.45);
+  });
+
+  it('solves a glass bank shot from the 45-degree wing that kisses the backboard and scores', () => {
+    const start = { x: 3.0, y: 4.8, z: 2.0 };
+    const solved = solveBankShotVelocity(start, HOOP_POS, 0.15);
+    const ball = createInitialBall(null, start);
+    ball.mode = 'shot';
+    ball.vel = { ...solved.vel };
+    ball.curveAccel = solved.curveAccel;
+    ball.flightDuration = solved.flightTime;
+
+    for (let i = 0; i < 180; i++) {
+      stepBallPhysics(ball, 1 / 60);
+    }
+
+    expect(ball.touchedBackboard).toBe(true);
+    expect(ball.scored).toBe(true);
   });
 });

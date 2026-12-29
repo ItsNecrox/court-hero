@@ -16,14 +16,24 @@ import {
 } from './math.ts';
 
 export interface AimPreview {
-  kind: 'pass' | 'lob' | 'shot' | 'dunk' | 'drive' | 'defend';
+  kind: 'pass' | 'bounce_pass' | 'lob' | 'shot' | 'dunk' | 'drive' | 'defend';
   points: Vec3[];
   drawnStroke?: Vec2[];
   curveOffset?: Vec2;
   targetPos?: Vec2;
   targetActorId?: string;
+  drivePath?: Vec2[];
+  isBankShot?: boolean;
+  isFadeaway?: boolean;
+  isHighArc?: boolean;
+  isStepBack?: boolean;
+  shotChancePct?: number;
+  timingPhase?: number; // 0..1 live NBA 2K shot release timing sweep!
+  timingSweetStart?: number;
+  timingSweetEnd?: number;
   quality: number; // 0..1 visual confidence indicator
   label: string;
+  subLabel?: string;
 }
 
 export interface FloatingCallout {
