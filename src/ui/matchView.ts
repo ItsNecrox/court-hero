@@ -176,80 +176,77 @@ export function renderMatchView(
       : `${isDerby ? '🔥 DERBI · ' : ''}${league.name} · Jornada ${fixture.round}`;
 
   root.innerHTML = `
-    <header class="topbar">
-      <div class="brand-lockup">
-        <div class="brand-mark">COURT <span>HERO</span></div>
-        <span class="brand-sub">${subTitle} · ${attLabel}</span>
-      </div>
-      <div class="topbar-meta">
-        <span class="stat-chip"><span class="label">Jugada</span><strong id="hud-play-num">1 / ${match.plays.length}</strong></span>
-        <span class="stat-chip"><span class="label">Faltas</span><strong id="hud-fouls">0/${league.foulLimit}</strong></span>
-        <span class="stat-chip"><span class="label">Rewind</span><strong id="hud-rewinds" style="color:var(--accent-gold)">↺ ${match.rewindsLeft}</strong></span>
-        <button type="button" id="match-mute-btn" class="btn btn-ghost">${audio.isMuted() ? 'Audio: OFF' : 'Audio: ON'}</button>
-      </div>
-    </header>
+    <main class="match-fullscreen">
+      <div class="canvas-container match-fullscreen-stage" id="court-canvas-wrap"></div>
 
-    <main class="match-layout">
-      <section class="court-stage">
-        <div class="broadcast-hud">
-          <div class="score-bug">
-            <span class="team-pill"><span class="dot" style="background:${homeTeam.primaryColor}"></span>${homeTeam.shortName} <span id="hud-home-score">${match.homeScore}</span></span>
-            <span style="color:var(--ink-muted)">—</span>
-            <span class="team-pill"><span id="hud-away-score">${match.awayScore}</span> ${awayTeam.shortName}<span class="dot" style="background:${awayTeam.primaryColor}"></span></span>
-          </div>
-          <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-            <button type="button" id="camera-mode-btn" class="btn btn-ghost" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Cambiar ángulo de cámara 3D">Cámara: Score! Hero</button>
-            <button type="button" id="pump-fake-btn" class="btn btn-ghost" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Haz saltar al defensor cercano [Tecla F]">Finta [F]</button>
-            <button type="button" id="coach-playbook-btn" class="btn btn-secondary" style="padding:0.26rem 0.6rem;font-size:0.78rem;" title="Tiempo Muerto: elige el sistema ofensivo">Pizarra (TM)</button>
-            <button type="button" id="rewind-play-btn" class="btn btn-gold" style="display:none;padding:0.28rem 0.7rem;font-size:0.82rem;">↺ Repetir Jugada</button>
-            <span class="clock-pill" id="hud-quarter">Q1</span>
-            <span class="clock-pill" id="hud-shotclock" style="color:var(--accent-leather)">24s</span>
-          </div>
+      <!-- Top Floating Score! Hero Broadcast Bar -->
+      <header class="match-float-top">
+        <div class="scorebug-glass">
+          <span class="team-pill"><span class="dot" style="background:${homeTeam.primaryColor}"></span>${homeTeam.shortName} <strong id="hud-home-score">${match.homeScore}</strong></span>
+          <span class="score-sep">—</span>
+          <span class="team-pill"><strong id="hud-away-score">${match.awayScore}</strong> ${awayTeam.shortName}<span class="dot" style="background:${awayTeam.primaryColor}"></span></span>
+          <span class="clock-pill" id="hud-quarter">Q1</span>
+          <span class="clock-pill shot-pill" id="hud-shotclock">24s</span>
+          <span class="meta-pill" id="hud-play-num">Jugada 1/${match.plays.length}</span>
+          <span class="meta-pill" id="hud-stars-inline" title="Objetivos 3 Estrellas">☆☆☆</span>
         </div>
 
-        <div id="playbook-drawer" class="panel" style="display:none;margin-bottom:0.65rem;padding:0.75rem;border-color:var(--accent-gold);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-            <strong style="font-size:0.9rem;color:var(--accent-gold);">📋 TIEMPO MUERTO · PIZARRA DEL ENTRENADOR (Elige tu sistema)</strong>
-            <button type="button" id="close-playbook-btn" class="btn btn-ghost" style="padding:0.2rem 0.5rem;font-size:0.76rem;">Cerrar</button>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.45rem;">
-            ${COACH_PLAYBOOK_OPTIONS.map(
-              (opt) => `
-              <button type="button" class="btn btn-ghost playbook-opt-btn" data-play-kind="${opt.kind}" style="text-align:left;padding:0.55rem 0.65rem;display:grid;gap:0.15rem;border-color:var(--border-strong);">
-                <strong style="color:var(--ink-primary);font-size:0.83rem;">${opt.name}</strong>
-                <span style="color:var(--accent-gold);font-size:0.72rem;">${opt.tag}</span>
-              </button>`,
-            ).join('')}
-          </div>
+        <div class="match-float-actions">
+          <span class="meta-pill" id="hud-fouls" title="Faltas personales">Faltas 0/${league.foulLimit}</span>
+          <span class="meta-pill gold" id="hud-rewinds" title="Rewinds disponibles">↺ ${match.rewindsLeft}</span>
+          <button type="button" id="camera-mode-btn" class="hud-pill-btn" title="Cambiar ángulo de cámara 3D">Cámara: Score! Hero</button>
+          <button type="button" id="pump-fake-btn" class="hud-pill-btn" title="Haz saltar al defensor cercano [Tecla F]">Finta [F]</button>
+          <button type="button" id="coach-playbook-btn" class="hud-pill-btn accent" title="Tiempo Muerto: elige el sistema ofensivo">Pizarra</button>
+          <button type="button" id="rewind-play-btn" class="hud-pill-btn gold" style="display:none;">↺ Repetir Jugada</button>
+          <button type="button" id="toggle-stats-btn" class="hud-pill-btn">Stats</button>
+          <button type="button" id="match-mute-btn" class="hud-pill-btn">${audio.isMuted() ? 'Audio: OFF' : 'Audio: ON'}</button>
         </div>
+      </header>
 
-        <div class="canvas-container" id="court-canvas-wrap"></div>
+      <!-- Floating Coach Playbook Drawer -->
+      <div id="playbook-drawer" class="match-float-drawer" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.65rem;">
+          <strong style="font-size:0.95rem;color:var(--accent-gold);">TIEMPO MUERTO · PIZARRA DEL ENTRENADOR</strong>
+          <button type="button" id="close-playbook-btn" class="hud-pill-btn">Cerrar</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.5rem;">
+          ${COACH_PLAYBOOK_OPTIONS.map(
+            (opt) => `
+            <button type="button" class="btn btn-ghost playbook-opt-btn" data-play-kind="${opt.kind}" style="text-align:left;padding:0.6rem 0.75rem;display:grid;gap:0.18rem;border-color:var(--border-strong);background:rgba(15,20,30,0.85);">
+              <strong style="color:var(--ink-primary);font-size:0.86rem;">${opt.name}</strong>
+              <span style="color:var(--accent-gold);font-size:0.74rem;">${opt.tag}</span>
+            </button>`,
+          ).join('')}
+        </div>
+      </div>
 
-        <div class="play-banner">
+      <!-- Collapsible Floating Live Stats & Play-by-Play Drawer -->
+      <aside id="match-stats-drawer" class="match-stats-drawer" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+          <h2 class="panel-title" style="margin:0;">#${career.player.number} ${career.player.name} · ${subTitle} (${attLabel})</h2>
+          <button type="button" id="close-stats-btn" class="hud-pill-btn">Cerrar</button>
+        </div>
+        <div class="live-box-grid" id="live-box-grid"></div>
+        <div style="margin-top:0.75rem;">
+          <h3 class="panel-title" style="font-size:0.9rem;">Objetivos 3 Estrellas</h3>
+          <ul id="star-goals-list" style="list-style:none;margin:0;padding:0;display:grid;gap:0.35rem;font-size:0.82rem;"></ul>
+        </div>
+        <div style="margin-top:0.75rem;">
+          <h3 class="panel-title" style="font-size:0.9rem;">Retransmisión en Vivo</h3>
+          <ul class="pbp-list" id="pbp-list"></ul>
+        </div>
+      </aside>
+
+      <!-- Bottom Floating Score! Hero Play Prompt -->
+      <div class="match-float-bottom">
+        <div class="play-banner-glass">
           <div>
             <h2 id="play-title"></h2>
             <p id="play-instruction"></p>
           </div>
           <span class="bonus-tag" id="play-bonus"></span>
         </div>
-      </section>
-
-      <aside class="match-sidebar">
-        <div class="panel">
-          <h2 class="panel-title">Estadísticas · #${career.player.number} ${career.player.name}</h2>
-          <div class="live-box-grid" id="live-box-grid"></div>
-        </div>
-
-        <div class="panel">
-          <h2 class="panel-title">Objetivos 3 Estrellas</h2>
-          <ul id="star-goals-list" style="list-style:none;margin:0;padding:0;display:grid;gap:0.35rem;font-size:0.8rem;"></ul>
-        </div>
-
-        <div class="panel">
-          <h2 class="panel-title">Retransmisión en Vivo</h2>
-          <ul class="pbp-list" id="pbp-list"></ul>
-        </div>
-      </aside>
+      </div>
     </main>
   `;
 
@@ -266,6 +263,7 @@ export function renderMatchView(
   const hudHomeScore = root.querySelector('#hud-home-score') as HTMLElement;
   const hudAwayScore = root.querySelector('#hud-away-score') as HTMLElement;
   const hudPlayNum = root.querySelector('#hud-play-num') as HTMLElement;
+  const hudStarsInline = root.querySelector('#hud-stars-inline') as HTMLElement;
   const hudFouls = root.querySelector('#hud-fouls') as HTMLElement;
   const hudRewinds = root.querySelector('#hud-rewinds') as HTMLElement;
   const hudQuarter = root.querySelector('#hud-quarter') as HTMLElement;
@@ -275,6 +273,8 @@ export function renderMatchView(
   const pumpFakeBtn = root.querySelector('#pump-fake-btn') as HTMLButtonElement;
   const coachPlaybookBtn = root.querySelector('#coach-playbook-btn') as HTMLButtonElement;
   const playbookDrawer = root.querySelector('#playbook-drawer') as HTMLElement;
+  const statsDrawer = root.querySelector('#match-stats-drawer') as HTMLElement;
+  const toggleStatsBtn = root.querySelector('#toggle-stats-btn') as HTMLButtonElement;
   const playTitleEl = root.querySelector('#play-title') as HTMLElement;
   const playInstEl = root.querySelector('#play-instruction') as HTMLElement;
   const playBonusEl = root.querySelector('#play-bonus') as HTMLElement;
@@ -282,6 +282,15 @@ export function renderMatchView(
   const starGoalsList = root.querySelector('#star-goals-list') as HTMLElement;
   const pbpList = root.querySelector('#pbp-list') as HTMLElement;
   const muteBtn = root.querySelector('#match-mute-btn') as HTMLButtonElement;
+
+  toggleStatsBtn.addEventListener('click', () => {
+    audio.uiClick();
+    statsDrawer.style.display = statsDrawer.style.display === 'none' ? 'block' : 'none';
+  });
+  root.querySelector('#close-stats-btn')?.addEventListener('click', () => {
+    audio.uiClick();
+    statsDrawer.style.display = 'none';
+  });
 
   cameraModeBtn.addEventListener('click', () => {
     audio.uiClick();
@@ -534,6 +543,10 @@ export function renderMatchView(
       <div class="live-stat-cell"><strong>${b.fgMade}/${b.fgAttempted}</strong><span>TC</span></div>
       <div class="live-stat-cell"><strong style="color:var(--accent-gold)">${b.rating.toFixed(1)}</strong><span>NOTA</span></div>
     `;
+
+    const earnedStars = match.starGoals.filter((g) => g.achieved).length;
+    hudStarsInline.textContent = '★'.repeat(earnedStars) + '☆'.repeat(3 - earnedStars);
+    hudStarsInline.style.color = earnedStars > 0 ? 'var(--accent-gold)' : 'var(--ink-secondary)';
 
     starGoalsList.innerHTML = match.starGoals
       .map(
@@ -1141,7 +1154,7 @@ export function renderMatchView(
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;
     } else {
-      const timeScale = replayActive ? 0.42 : dragging && !playResolved ? 0.22 : 1.0;
+      const timeScale = replayActive ? 0.42 : dragging && !playResolved ? 0.08 : 1.0;
       const dt = rawDt * timeScale;
       updateSimulation(dt, rawDt);
     }

@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import type { CourtActor } from '../types/game.ts';
 import { getFabricBumpTexture, getFaceTexture, getJerseyTexture } from './textures3d.ts';
+import {
+  areSkinnedHumanAssetsReady,
+  createSkinnedPlayerInstance,
+  preloadSkinnedHumanAssets,
+  updateSkinnedPlayerAnimation,
+  type SkinnedPlayerInstance,
+} from './skinnedHuman3d.ts';
+
+// Kick off background loading of the CC0 7,399-vertex human GLB + 7 mocap clips immediately!
+preloadSkinnedHumanAssets();
 
 export interface PlayerRig3D {
   root: THREE.Group;
@@ -21,6 +31,7 @@ export interface PlayerRig3D {
   shadowDisc: THREE.Mesh;
   currentYaw: number;
   styleKey: string;
+  skinned: SkinnedPlayerInstance | null;
 }
 
 /**
@@ -272,6 +283,33 @@ export function createPlayerRig3D(actor: CourtActor): PlayerRig3D {
   groundRing.rotation.x = -Math.PI / 2;
   groundRing.position.y = 0.015;
   root.add(groundRing);
+
+  const skinnedInst = createSkinnedPlayerInstance(actor);
+  if (skinnedInst) {
+    root.add(skinnedInst.model);
+    const dummy = new THREE.Group();
+    return {
+      root,
+      pelvis: dummy,
+      torsoGroup: dummy,
+      headGroup: dummy,
+      headband: new THREE.Mesh(),
+      leftShoulder: dummy,
+      leftElbow: dummy,
+      rightShoulder: dummy,
+      rightElbow: dummy,
+      leftHip: dummy,
+      leftKnee: dummy,
+      rightHip: dummy,
+      rightKnee: dummy,
+      groundRing,
+      ringMat,
+      shadowDisc,
+      currentYaw: Math.PI,
+      styleKey: makeStyleKey(actor),
+      skinned: skinnedInst,
+    };
+  }
 
   const lastName = actor.name.split(' ').slice(-1)[0] || actor.name;
   const fabricBump = getFabricBumpTexture();
@@ -541,11 +579,13 @@ export function createPlayerRig3D(actor: CourtActor): PlayerRig3D {
     shadowDisc,
     currentYaw: Math.PI,
     styleKey: makeStyleKey(actor),
+    skinned: null,
   };
 }
 
 export function makeStyleKey(actor: CourtActor): string {
-  return `${actor.id}|${actor.jerseyColor}|${actor.accentColor}|${actor.number}|${actor.skinTone}|${actor.hairColor}|${actor.headbandColor ?? ''}`;
+  const mode = areSkinnedHumanAssetsReady() ? 'glb' : 'proc';
+  return `${mode}|${actor.id}|${actor.jerseyColor}|${actor.accentColor}|${actor.number}|${actor.skinTone}|${actor.hairColor}|${actor.headbandColor ?? ''}`;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -555,13 +595,15 @@ function lerpAngle(a: number, b: number, t: number): number {
 }
 
 /**
- * Smoothly animates the realistic 1.98m 3D basketball athlete every frame.
+ * Smoothly animates the realistic 3D basketball athlete every frame
+ * (driven by real 66-bone CC0 motion-capture clips once loaded!).
  */
 export function updatePlayerRig3D(
   rig: PlayerRig3D,
   actor: CourtActor,
   time: number,
   isTargetHighlight: boolean,
+  dt = 0.016,
 ): void {
   rig.root.position.set(actor.pos.x, 0, actor.pos.y);
 
@@ -569,28 +611,28 @@ export function updatePlayerRig3D(
   const shadowScale = Math.max(0.42, 1 - jumpH * 0.24);
   rig.shadowDisc.scale.set(shadowScale, shadowScale, 1);
 
-  // Subtle high-tech broadcast ring under active player / pass target
+  // Sleek Score! Hero / NBA 2K parquet indicator ring
   const ringPulse = 1 + Math.sin(time * (actor.isHero ? 5.0 : 3.8)) * 0.05;
   rig.groundRing.scale.set(
-    isTargetHighlight ? ringPulse * 1.2 : ringPulse,
-    isTargetHighlight ? ringPulse * 1.2 : ringPulse,
+    isTargetHighlight ? ringPulse * 1.25 : ringPulse,
+    isTargetHighlight ? ringPulse * 1.25 : ringPulse,
     1,
   );
   if (isTargetHighlight) {
     rig.ringMat.color.setHex(0x27c96d);
-    rig.ringMat.opacity = 0.88;
+    rig.ringMat.opacity = 0.92;
   } else if (actor.isHero) {
-    rig.ringMat.color.setHex(actor.hasBall ? 0xe85d22 : 0xe6b325);
-    rig.ringMat.opacity = 0.72;
+    rig.ringMat.color.setHex(actor.hasBall ? 0xf59e0b : 0xe6b325);
+    rig.ringMat.opacity = 0.8;
   } else if (actor.team === 'offense') {
     rig.ringMat.color.setHex(0x38d9a9);
-    rig.ringMat.opacity = 0.42;
+    rig.ringMat.opacity = 0.45;
   } else {
     rig.ringMat.color.setHex(0xe54d42);
-    rig.ringMat.opacity = 0.12;
+    rig.ringMat.opacity = 0.14;
   }
 
-  // Smooth natural athletic facing toward hoop or ball/movement
+  // Smooth natural athletic facing toward hoop or movement direction
   const speed = Math.hypot(actor.vel.x, actor.vel.y);
   let targetYaw = Math.atan2(0 - actor.pos.x, 1.575 - actor.pos.y);
   if (actor.team === 'defense' && actor.pose !== 'jump_block') {
@@ -599,6 +641,15 @@ export function updatePlayerRig3D(
     targetYaw = Math.atan2(actor.vel.x, actor.vel.y);
   }
   rig.currentYaw = lerpAngle(rig.currentYaw, targetYaw, 0.22);
+
+  // If real 7,399-vertex SkinnedMesh human is active, run real mocap AnimationMixer!
+  if (rig.skinned) {
+    rig.skinned.model.rotation.y = rig.currentYaw;
+    rig.skinned.model.position.y = jumpH;
+    updateSkinnedPlayerAnimation(rig.skinned, actor, dt, speed);
+    return;
+  }
+
   rig.pelvis.rotation.y = rig.currentYaw;
 
   const isMoving = speed > 0.35 && jumpH < 0.05;

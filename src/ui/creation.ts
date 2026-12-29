@@ -9,6 +9,7 @@ import {
 import { audio } from '../engine/audio.ts';
 import { createInitialBall } from '../engine/physics.ts';
 import { CourtStage3D } from '../engine/scene3d.ts';
+import menuHeroBgUrl from '../assets/textures/menu_hero_bg.jpg';
 
 const SKIN_OPTIONS = ['#f1c7a4', '#e0a97f', '#c28356', '#8d5533', '#5c341d'];
 const HAIR_OPTIONS = ['#181617', '#4a311f', '#8c6239', '#c99b49', '#d6d4d0'];
@@ -74,20 +75,27 @@ export function renderCreationScreen(
   };
 
   root.innerHTML = `
-    <header class="topbar">
+    <header class="topbar topbar-sleek">
       <div class="brand-lockup">
         <div class="brand-mark">COURT <span>HERO</span></div>
-        <span class="brand-sub">Carrera Mundial de Baloncesto 3D · 14 Países · 29 Ligas</span>
+        <span class="brand-pill-tag">3D EDITION</span>
+        <span class="brand-sub">14 Países · 29 Ligas · Motor 3D Mocap</span>
       </div>
     </header>
 
-    <main class="creation-page">
-      <section class="creation-hero">
+    <section class="creation-hero-banner" style="--hero-bg: url('${menuHeroBgUrl}')">
+      <div class="creation-hero-banner-inner">
+        <span class="hero-kicker-badge">🏀 MODO CARRERA MUNDIAL 3D · ESTILO SCORE! HERO + NEW STAR</span>
         <h1>Desde la cantera de tu ciudad al Hall of Fame</h1>
         <p>
           Empieza a los <strong>16 años</strong> rumbo a la <strong>Noche del Draft</strong> o debuta como profesional,
-          crea el <strong>equipo de tu ciudad</strong>, juega <strong>EuroLeague + Mundial FIBA + JJOO</strong> y retírate como <strong>Entrenador o Presidente</strong>.
+          crea el <strong>equipo de tu ciudad</strong>, compite en <strong>EuroLeague + Mundial FIBA + JJOO</strong> y retírate como <strong>Entrenador o Presidente</strong>.
         </p>
+      </div>
+    </section>
+
+    <main class="creation-page creation-page-modern">
+      <section class="creation-hero">
 
         <form id="create-player-form" class="panel form-grid">
           <h2 class="panel-title" id="creation-form-title">Ficha de Promesa Sub-18 (16 años)</h2>

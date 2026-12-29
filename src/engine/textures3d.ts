@@ -45,6 +45,7 @@ export function getArenaBackdropTexture(style: ArenaStyle): THREE.Texture {
   if (existing) return existing;
 
   const loader = new THREE.TextureLoader();
+  loader.setCrossOrigin('');
   const tex = loader.load(url);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;

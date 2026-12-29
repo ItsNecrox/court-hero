@@ -1,4 +1,5 @@
 import type { CareerState, MatchAttitude, ShotChartPoint, SkillKey, SpecialEventInvite } from '../types/game.ts';
+import menuHeroBgUrl from '../assets/textures/menu_hero_bg.jpg';
 import { ENERGY_DRINK_PRICE, SHOP_ITEMS, SPONSOR_DEALS } from '../data/items.ts';
 import {
   COUNTRIES,
@@ -253,38 +254,98 @@ export function renderCareerHub(
     const { team } = getTeamInCareer(career, career.teamId);
     const leagueMeta = getLeagueFlagAndRegion(league);
     const nextFixture = getNextFixtureForPlayer(career);
-    const stageTag = career.careerStage === 'youth' ? `Sub-18 (${p.age}a)` : `${p.age}a`;
+    const stageTag = career.careerStage === 'youth' ? `Cantera Sub-18 · ${p.age} años` : `Profesional · ${p.age} años`;
+    const energyColor = p.energy < 35 ? '#ff4d40' : p.energy < 65 ? '#f5b700' : '#22e58b';
+    const ovrTier = p.ovr >= 88 ? 'gold' : p.ovr >= 76 ? 'emerald' : 'bronze';
 
     root.innerHTML = `
-      <header class="topbar">
+      <header class="topbar topbar-sleek">
         <div class="brand-lockup">
           <div class="brand-mark">COURT <span>HERO</span></div>
-          <span class="brand-sub">${leagueMeta.flag} Temp. ${career.season} · ${league.name} · ${stageTag}</span>
+          <span class="brand-pill-tag">3D EDITION</span>
         </div>
         <div class="topbar-meta">
-          <span class="stat-chip"><span class="label">${myCountry.flag} ${p.position}</span><strong>#${p.number} ${p.name}</strong></span>
-          <span class="stat-chip"><span class="label">OVR</span><strong style="color:var(--accent-swish)">${p.ovr}</strong></span>
-          <span class="stat-chip"><span class="label">Energía</span><strong style="color:${p.energy < 40 ? 'var(--accent-danger)' : 'var(--ink-primary)'}">${p.energy}%</strong></span>
-          <span class="stat-chip"><span class="label">Seguidores</span><strong>${formatFollowers(p.followers)}</strong></span>
           <span class="stat-chip money"><span class="label">Saldo</span>$${p.money.toLocaleString('es-ES')}</span>
-          <button type="button" id="hub-mute-btn" class="btn btn-ghost">${audio.isMuted() ? 'Audio: OFF' : 'Audio: ON'}</button>
-          <button type="button" id="hub-help-btn" class="btn btn-ghost">Cómo jugar</button>
-          <button type="button" id="hub-reset-btn" class="btn btn-ghost">Nueva</button>
+          <span class="stat-chip"><span class="label">Fans</span><strong>${formatFollowers(p.followers)}</strong></span>
+          <button type="button" id="hub-mute-btn" class="btn btn-ghost" aria-label="Alternar audio">${audio.isMuted() ? '🔇 Audio: OFF' : '🔊 Audio: ON'}</button>
+          <button type="button" id="hub-help-btn" class="btn btn-ghost">❓ Cómo jugar</button>
+          <button type="button" id="hub-reset-btn" class="btn btn-ghost">↺ Nueva</button>
         </div>
       </header>
 
+      <section class="hub-hero-banner" style="--hero-bg: url('${menuHeroBgUrl}')">
+        <div class="hub-hero-inner">
+          <div class="player-ovr-card tier-${ovrTier}">
+            <div class="ovr-shield">
+              <span class="ovr-num">${p.ovr}</span>
+              <span class="ovr-pos">${p.position}</span>
+              <span class="ovr-flag">${myCountry.flag}</span>
+            </div>
+            <div class="ovr-info">
+              <div class="ovr-kicker">${leagueMeta.flag} ${league.name} · Temp. ${career.season}</div>
+              <h1 class="ovr-name"><span class="jersey-pill" style="background:${team.primaryColor};color:${team.secondaryColor}">#${p.number}</span> ${p.name}</h1>
+              <div class="ovr-club">${team.name} · ${stageTag}</div>
+              <div class="ovr-bars">
+                <div class="ovr-mini-bar">
+                  <span>Energía <strong>${p.energy}%</strong></span>
+                  <div class="mini-track"><div class="mini-fill" style="width:${p.energy}%;background:${energyColor}"></div></div>
+                </div>
+                <div class="ovr-mini-bar">
+                  <span>Moral <strong>${p.morale}%</strong></span>
+                  <div class="mini-track"><div class="mini-fill" style="width:${p.morale}%;background:#f5b700"></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hub-hero-cta-box">
+            <div class="hero-quick-stats">
+              <div class="hq-stat"><strong>${career.careerTotals.games}</strong><span>Partidos</span></div>
+              <div class="hq-stat"><strong>${career.careerTotals.games > 0 ? (career.careerTotals.points / career.careerTotals.games).toFixed(1) : '0.0'}</strong><span>PPP</span></div>
+              <div class="hq-stat"><strong style="color:var(--accent-gold)">${career.trophies.length}</strong><span>Títulos</span></div>
+            </div>
+            ${
+              activeTab !== 'matchday'
+                ? `<button type="button" id="hero-go-matchday-btn" class="btn btn-primary btn-lg hero-play-cta">🏀 Ir a Próximo Partido</button>`
+                : `<div class="hero-status-note">Tu siguiente partido 3D te espera abajo ↓</div>`
+            }
+          </div>
+        </div>
+      </section>
+
       <main class="hub-layout">
-        <nav class="hub-nav" aria-label="Secciones de carrera">
-          <button type="button" class="tab-btn ${activeTab === 'matchday' ? 'active' : ''}" data-tab="matchday">Jornada y Prensa</button>
-          <button type="button" class="tab-btn ${activeTab === 'training' ? 'active' : ''}" data-tab="training">Entrenamiento 2.5D</button>
-          <button type="button" class="tab-btn ${activeTab === 'shop' ? 'active' : ''}" data-tab="shop">Finanzas y Tienda</button>
-          <button type="button" class="tab-btn ${activeTab === 'league' ? 'active' : ''}" data-tab="league">Ligas del Mundo y MVP</button>
-          <button type="button" class="tab-btn ${activeTab === 'career' ? 'active' : ''}" data-tab="career">Vida, Analítica y Legado</button>
+        <nav class="hub-nav hub-nav-visual" role="tablist" aria-label="Secciones de carrera">
+          <button type="button" role="tab" aria-selected="${activeTab === 'matchday'}" class="tab-btn ${activeTab === 'matchday' ? 'active' : ''}" data-tab="matchday">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+            <span>Jornada</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'training'}" class="tab-btn ${activeTab === 'training' ? 'active' : ''}" data-tab="training">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <span>Entreno 3D</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'shop'}" class="tab-btn ${activeTab === 'shop' ? 'active' : ''}" data-tab="shop">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+            <span>Vida y Tienda</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'league'}" class="tab-btn ${activeTab === 'league' ? 'active' : ''}" data-tab="league">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Ligas del Mundo</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'career'}" class="tab-btn ${activeTab === 'career' ? 'active' : ''}" data-tab="career">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+            <span>Legado y Mapa</span>
+          </button>
         </nav>
 
         <div id="hub-tab-content"></div>
       </main>
     `;
+
+    root.querySelector('#hero-go-matchday-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      activeTab = 'matchday';
+      paint();
+    });
 
     root.querySelector('#hub-mute-btn')?.addEventListener('click', () => {
       const m = audio.toggleMute();

@@ -2,7 +2,11 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: './',
+  assetsInclude: ['**/*.glb'],
+  server: {
+    cors: true,
+  },
   build: {
-    chunkSizeWarningLimit: 900,
+    chunkSizeWarningLimit: 1000,
   },
 });

@@ -80,7 +80,10 @@ export class CourtStage3D {
   private flashSeeds: Float32Array | null = null;
   private spotCones: THREE.Mesh[] = [];
 
-  // Score! Hero 3D Aiming Beads + Target Ring + Cut Lanes + Defense Timing Ring
+  // Score! Hero 3D Curved Aiming Ribbon Arrow + Energy Beads + Target Ring + Cut Lanes + Defense Timing Ring
+  private aimRibbon: THREE.Mesh | null = null;
+  private aimRibbonMat: THREE.MeshBasicMaterial | null = null;
+  private aimArrowHead: THREE.Mesh | null = null;
   private aimBeads: THREE.Mesh[] = [];
   private aimBeadMat: THREE.MeshBasicMaterial | null = null;
   private targetBeacon: THREE.Mesh | null = null;
@@ -311,15 +314,31 @@ export class CourtStage3D {
     scene.add(fireHalo);
     this.ballFireHalo = fireHalo;
 
-    // 7. Score! Hero 3D Glowing Trajectory Arc Beads + Target Ring
-    const beadGeo = new THREE.SphereGeometry(0.068, 12, 10);
-    const beadMat = new THREE.MeshBasicMaterial({
-      color: 0x27c96d,
+    // 7. Score! Hero Signature 3D Curved Glowing Ribbon Arrow + Energy Beads + Target Ring
+    const ribbonMat = new THREE.MeshBasicMaterial({
+      color: 0x22e58b,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    this.aimRibbonMat = ribbonMat;
+
+    const arrowCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.17, 0.42, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }),
+    );
+    arrowCone.visible = false;
+    scene.add(arrowCone);
+    this.aimArrowHead = arrowCone;
+
+    const beadGeo = new THREE.SphereGeometry(0.055, 10, 8);
+    const beadMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.94,
     });
     this.aimBeadMat = beadMat;
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 18; i++) {
       const m = new THREE.Mesh(beadGeo, beadMat);
       m.visible = false;
       scene.add(m);
@@ -896,7 +915,7 @@ export class CourtStage3D {
         this.scene.add(rig.root);
         this.playerRigs.set(actor.id, rig);
       }
-      updatePlayerRig3D(rig, actor, state.time, targetActorId === actor.id);
+      updatePlayerRig3D(rig, actor, state.time, targetActorId === actor.id, dt * (extra.isAiming ? 0.14 : state.replayActive ? 0.42 : 1.0));
     }
     for (const [id, rig] of this.playerRigs.entries()) {
       if (!activeIds.has(id)) {
@@ -990,48 +1009,76 @@ export class CourtStage3D {
 
   private updateAim3D(state: RenderContextState): void {
     const aim = state.aim;
-    if (!aim || aim.points.length < 2 || !this.aimBeadMat || !this.targetBeacon || !this.targetBeaconMat) {
+    if (!aim || aim.points.length < 2 || !this.aimBeadMat || !this.targetBeacon || !this.targetBeaconMat || !this.scene) {
       for (const b of this.aimBeads) b.visible = false;
       if (this.targetBeacon) this.targetBeacon.visible = false;
+      if (this.aimRibbon) this.aimRibbon.visible = false;
+      if (this.aimArrowHead) this.aimArrowHead.visible = false;
       return;
     }
 
     const colHex =
-      aim.kind === 'dunk'
-        ? 0xe85d22
+      aim.kind === 'dunk' || aim.kind === 'lob'
+        ? 0xff9f1c
         : aim.quality >= 0.72
-          ? 0x27c96d
+          ? 0x22e58b
           : aim.quality >= 0.45
-            ? 0xe6b325
-            : 0xe54d42;
-    this.aimBeadMat.color.setHex(colHex);
-    this.targetBeaconMat.color.setHex(colHex);
+            ? 0xf5b700
+            : 0xff453a;
 
+    if (this.aimRibbonMat) this.aimRibbonMat.color.setHex(colHex);
+    this.aimBeadMat.color.setHex(0xffffff);
+    this.targetBeaconMat.color.setHex(colHex);
+    if (this.aimArrowHead) {
+      (this.aimArrowHead.material as THREE.MeshBasicMaterial).color.setHex(colHex);
+    }
+
+    // Build smooth 3D CatmullRomCurve3 ribbon tube (Score! Hero signature curved glowing arrow!)
     const pts = aim.points;
-    const flowPhase = (state.time * 2.2) % 1;
+    const curvePts = pts.map((p) => new THREE.Vector3(p.x, Math.max(0.08, p.z), p.y));
+    const curve = new THREE.CatmullRomCurve3(curvePts);
+    const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.068, 8, false);
+    if (!this.aimRibbon && this.aimRibbonMat) {
+      this.aimRibbon = new THREE.Mesh(tubeGeo, this.aimRibbonMat);
+      this.scene.add(this.aimRibbon);
+    } else if (this.aimRibbon) {
+      this.aimRibbon.geometry.dispose();
+      this.aimRibbon.geometry = tubeGeo;
+      this.aimRibbon.visible = true;
+    }
+
+    // Orient 3D Arrowhead Cone at the tip of the trajectory
+    if (this.aimArrowHead && curvePts.length >= 2) {
+      const tip = curvePts[curvePts.length - 1];
+      const prev = curvePts[curvePts.length - 2];
+      const dir = new THREE.Vector3().subVectors(tip, prev).normalize();
+      this.aimArrowHead.position.copy(tip);
+      this.aimArrowHead.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      this.aimArrowHead.visible = true;
+    }
+
+    // Animated white energy pulses gliding smoothly inside the glowing 3D ribbon
+    const flowPhase = (state.time * 2.4) % 1;
     const count = this.aimBeads.length;
     for (let i = 0; i < count; i++) {
       const bead = this.aimBeads[i];
-      const u = (i / count + flowPhase * (1 / count)) * (pts.length - 1);
-      const idx = Math.min(pts.length - 2, Math.floor(u));
-      const f = u - idx;
-      const p0 = pts[idx];
-      const p1 = pts[idx + 1];
-      bead.position.set(lerp(p0.x, p1.x, f), Math.max(0.08, lerp(p0.z, p1.z, f)), lerp(p0.y, p1.y, f));
-      const s = lerp(1.12, 0.65, i / count);
+      const tNorm = clamp((i / count + flowPhase * (1 / count)), 0, 0.96);
+      const pos = curve.getPoint(tNorm);
+      bead.position.copy(pos);
+      const s = lerp(1.05, 0.55, tNorm);
       bead.scale.set(s, s, s);
       bead.visible = true;
     }
 
     if (aim.kind === 'shot' || aim.kind === 'dunk') {
       this.targetBeacon.position.set(HOOP_POS.x, HOOP_POS.z + 0.04, HOOP_POS.y);
-      const pulse = 1 + Math.sin(state.time * 10) * 0.12;
+      const pulse = 1 + Math.sin(state.time * 10) * 0.14;
       this.targetBeacon.scale.set(pulse, pulse, 1);
       this.targetBeacon.visible = true;
     } else if (aim.targetPos) {
       this.targetBeacon.position.set(aim.targetPos.x, 0.04, aim.targetPos.y);
-      const pulse = 1 + Math.sin(state.time * 8) * 0.12;
-      this.targetBeacon.scale.set(pulse * 1.15, pulse * 1.15, 1);
+      const pulse = 1 + Math.sin(state.time * 8) * 0.14;
+      this.targetBeacon.scale.set(pulse * 1.2, pulse * 1.2, 1);
       this.targetBeacon.visible = true;
     } else {
       this.targetBeacon.visible = false;
@@ -1108,42 +1155,67 @@ export class CourtStage3D {
     const desiredLook = new THREE.Vector3();
 
     if (this.cameraMode === 'preview') {
-      // Creation screen dramatic close-up orbit showcasing realistic face, anatomy & jersey!
-      const angle = Math.sin(state.time * 0.55) * 0.72;
+      // Creation screen dramatic close-up orbit showcasing the 7,399-vertex real human athlete!
+      const angle = Math.sin(state.time * 0.52) * 0.85;
       const cx = hero?.pos.x ?? 0;
       const cz = hero?.pos.y ?? 6.1;
-      desiredPos.set(cx + Math.sin(angle) * 3.1, 1.85, cz + Math.cos(angle) * 3.1);
-      desiredLook.set(cx, 1.38, cz);
+      desiredPos.set(cx + Math.sin(angle) * 2.9, 1.65, cz + Math.cos(angle) * 2.9);
+      desiredLook.set(cx, 1.25, cz);
     } else if (state.replayActive) {
       // Score! Hero Slow-Motion Highlight Broadcast Orbit
       const swing = Math.sin(state.time * 1.65) * 4.2;
-      desiredPos.set(swing, 3.8, 8.6);
-      desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.35), lerp(2.6, b.pos.z, 0.4), lerp(HOOP_POS.y, b.pos.y, 0.35));
+      desiredPos.set(swing, 3.6, 8.2);
+      desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.35), lerp(2.55, b.pos.z, 0.4), lerp(HOOP_POS.y, b.pos.y, 0.35));
     } else if (this.cameraMode === 'broadcast') {
       // Elevated TV Broadcast Camera
       const panX = clamp(b.pos.x * 0.34, -2.6, 2.6);
       desiredPos.set(panX, 10.4, 20.2);
       desiredLook.set(panX * 0.45, 1.3, 4.4);
     } else {
-      // ====== SIGNATURE SCORE! HERO TELEPHOTO OVER-THE-SHOULDER CAMERA ======
+      // ====== SIGNATURE SCORE! HERO RAY-ALIGNED BEHIND-THE-SHOULDER CAMERA ======
       if (b.mode === 'shot' || b.mode === 'lob' || b.mode === 'dunk') {
-        const bx = clamp(b.pos.x * 0.48, -3.8, 3.8);
-        desiredPos.set(bx, 5.1 + clamp(b.pos.z * 0.25, 0, 1.7), clamp(b.pos.y + 10.2, 11.4, 17.6));
-        desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.42), lerp(2.75, b.pos.z, 0.35), lerp(HOOP_POS.y, b.pos.y, 0.4));
+        const bx = clamp(b.pos.x * 0.55, -4.4, 4.4);
+        desiredPos.set(bx, 4.1 + clamp(b.pos.z * 0.26, 0, 1.8), clamp(b.pos.y + 8.4, 9.6, 16.2));
+        desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.42), lerp(2.85, b.pos.z, 0.38), lerp(HOOP_POS.y, b.pos.y, 0.4));
       } else if (isAiming && holder) {
-        const hx = clamp(holder.pos.x * 0.76, -4.8, 4.8);
-        const hz = clamp(holder.pos.y + 7.2, 11.8, 17.8);
-        desiredPos.set(hx, 4.4, hz);
-        const aimX = state.aim?.targetPos ? lerp(0, state.aim.targetPos.x, 0.42) : 0;
-        desiredLook.set(aimX, 2.1, 2.5);
+        // True Score! Hero over-the-shoulder framing along the exact ray from hoop through the ball-handler!
+        const tgtX = state.aim?.targetPos ? lerp(HOOP_POS.x, state.aim.targetPos.x, 0.45) : HOOP_POS.x;
+        const tgtZ = state.aim?.targetPos ? lerp(HOOP_POS.y, state.aim.targetPos.y, 0.45) : HOOP_POS.y;
+        const dx = tgtX - holder.pos.x;
+        const dz = tgtZ - holder.pos.y;
+        const len = Math.max(0.5, Math.hypot(dx, dz));
+        const ux = dx / len;
+        const uz = dz / len;
+        // Right-perpendicular offset so camera peers cleanly over the player's shooting shoulder
+        const rightX = -uz * 0.55;
+        const rightZ = ux * 0.55;
+        const distBack = 5.6;
+        desiredPos.set(
+          clamp(holder.pos.x - ux * distBack + rightX, -7.8, 7.8),
+          3.25,
+          clamp(holder.pos.y - uz * distBack + rightZ, 8.2, 16.8),
+        );
+        desiredLook.set(
+          lerp(holder.pos.x, tgtX, 0.58),
+          2.05,
+          lerp(holder.pos.y, tgtZ, 0.58),
+        );
       } else if (holder) {
-        const hx = clamp(holder.pos.x * 0.62, -4.2, 4.2);
-        const hz = clamp(holder.pos.y + 8.8, 13.8, 18.8);
-        desiredPos.set(hx, 5.8, hz);
-        desiredLook.set(hx * 0.28, 1.65, 3.5);
+        // Dynamic Score! Hero behind-the-player action view keeping both ball-handler and hoop cleanly in frame
+        const dx = HOOP_POS.x - holder.pos.x;
+        const dz = HOOP_POS.y - holder.pos.y;
+        const len = Math.max(0.5, Math.hypot(dx, dz));
+        const ux = dx / len;
+        const uz = dz / len;
+        desiredPos.set(
+          clamp(holder.pos.x - ux * 6.8, -7.4, 7.4),
+          4.55,
+          clamp(holder.pos.y - uz * 6.8, 10.6, 17.6),
+        );
+        desiredLook.set(lerp(holder.pos.x, HOOP_POS.x, 0.55), 1.85, lerp(holder.pos.y, HOOP_POS.y, 0.55));
       } else {
-        desiredPos.set(0, 6.2, 16.8);
-        desiredLook.set(0, 1.6, 3.8);
+        desiredPos.set(0, 5.2, 15.8);
+        desiredLook.set(0, 1.7, 3.6);
       }
     }
 
