@@ -238,7 +238,7 @@ export function renderMatchView(
       </aside>
 
       <!-- Bottom Floating Score! Hero Play Prompt -->
-      <div class="match-float-bottom">
+      <div class="match-float-bottom" id="match-float-bottom" style="transition: opacity 0.2s ease, transform 0.2s ease;">
         <div class="play-banner-glass">
           <div>
             <h2 id="play-title"></h2>
@@ -251,6 +251,7 @@ export function renderMatchView(
   `;
 
   const canvasWrap = root.querySelector('#court-canvas-wrap') as HTMLElement;
+  const floatBottom = root.querySelector('#match-float-bottom') as HTMLElement;
   const stage = new CourtStage3D(canvasWrap, {
     homeColor: homeTeam.primaryColor,
     awayColor: awayTeam.primaryColor,
@@ -1150,6 +1151,12 @@ export function renderMatchView(
     const rect = canvasWrap.getBoundingClientRect();
     camera.width = Math.max(320, Math.round(rect.width));
     camera.height = Math.max(240, Math.round(rect.height));
+
+    if (floatBottom) {
+      const hideBanner = dragging && !playResolved;
+      floatBottom.style.opacity = hideBanner ? '0' : '1';
+      floatBottom.style.transform = hideBanner ? 'translateY(14px)' : 'translateY(0)';
+    }
 
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;

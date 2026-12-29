@@ -1187,18 +1187,18 @@ export class CourtStage3D {
         const ux = dx / len;
         const uz = dz / len;
         // Right-perpendicular offset so camera peers cleanly over the player's shooting shoulder
-        const rightX = -uz * 0.55;
-        const rightZ = ux * 0.55;
-        const distBack = 5.6;
+        const rightX = -uz * 0.58;
+        const rightZ = ux * 0.58;
+        const distBack = 6.4;
         desiredPos.set(
-          clamp(holder.pos.x - ux * distBack + rightX, -7.8, 7.8),
-          3.25,
-          clamp(holder.pos.y - uz * distBack + rightZ, 8.2, 16.8),
+          clamp(holder.pos.x - ux * distBack + rightX, -8.2, 8.2),
+          3.55,
+          clamp(holder.pos.y - uz * distBack + rightZ, 8.8, 17.4),
         );
         desiredLook.set(
-          lerp(holder.pos.x, tgtX, 0.58),
-          2.05,
-          lerp(holder.pos.y, tgtZ, 0.58),
+          lerp(holder.pos.x, tgtX, 0.56),
+          2.45,
+          lerp(holder.pos.y, tgtZ, 0.56),
         );
       } else if (holder) {
         // Dynamic Score! Hero behind-the-player action view keeping both ball-handler and hoop cleanly in frame

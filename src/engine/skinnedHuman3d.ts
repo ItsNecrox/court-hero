@@ -180,73 +180,73 @@ function getFacePatchTexture(skinTone: string, hairColor: string, seed: number):
 
   // Soft natural eyebrows
   ctx.strokeStyle = hairColor;
-  ctx.globalAlpha = 0.72;
-  ctx.lineWidth = 5;
+  ctx.globalAlpha = 0.56;
+  ctx.lineWidth = 3.4;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(64, 98);
-  ctx.quadraticCurveTo(86, 90, 108, 98);
-  ctx.moveTo(148, 98);
-  ctx.quadraticCurveTo(170, 90, 192, 98);
+  ctx.moveTo(68, 92);
+  ctx.quadraticCurveTo(88, 86, 108, 92);
+  ctx.moveTo(148, 92);
+  ctx.quadraticCurveTo(168, 86, 188, 92);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Realistic human eyes
-  for (const ex of [88, 168]) {
-    const ey = 118;
-    ctx.fillStyle = '#ece9e4';
+  // Natural human eyes
+  for (const ex of [89, 167]) {
+    const ey = 110;
+    ctx.fillStyle = '#ece8e2';
     ctx.beginPath();
-    ctx.ellipse(ex, ey, 14, 6.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(ex, ey, 11.5, 5.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#241811';
+    ctx.fillStyle = '#2d1e15';
     ctx.beginPath();
-    ctx.arc(ex, ey, 5.8, 0, Math.PI * 2);
+    ctx.arc(ex, ey, 4.6, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(ex + 2, ey - 2, 1.8, 0, Math.PI * 2);
+    ctx.arc(ex + 1.6, ey - 1.6, 1.5, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = '#2e2018';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(46, 32, 24, 0.55)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(ex - 14, ey - 1);
-    ctx.quadraticCurveTo(ex, ey - 8, ex + 14, ey - 1);
+    ctx.moveTo(ex - 11.5, ey - 0.5);
+    ctx.quadraticCurveTo(ex, ey - 6.5, ex + 11.5, ey - 0.5);
     ctx.stroke();
   }
 
   // Subtle nostrils & nose shadow
-  ctx.fillStyle = 'rgba(40, 20, 10, 0.24)';
+  ctx.fillStyle = 'rgba(40, 20, 10, 0.20)';
   ctx.beginPath();
-  ctx.ellipse(121, 152, 4, 2.5, 0, 0, Math.PI * 2);
-  ctx.ellipse(135, 152, 4, 2.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(122, 146, 3.6, 2.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(134, 146, 3.6, 2.2, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // Optional adult athletic beard / stubble
   if (variant === 1 || variant === 2) {
     ctx.fillStyle = hairColor;
-    ctx.globalAlpha = variant === 2 ? 0.36 : 0.18;
+    ctx.globalAlpha = variant === 2 ? 0.30 : 0.16;
     ctx.beginPath();
-    ctx.ellipse(128, 202, 62, 42, 0, 0, Math.PI);
+    ctx.ellipse(128, 198, 56, 38, 0, 0, Math.PI);
     ctx.fill();
     ctx.beginPath();
-    ctx.ellipse(128, 174, 26, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(128, 170, 24, 5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = 1;
   }
 
   // Realistic lips
-  ctx.fillStyle = 'rgba(115, 58, 48, 0.42)';
+  ctx.fillStyle = 'rgba(115, 58, 48, 0.38)';
   ctx.beginPath();
-  ctx.ellipse(128, 186, 22, 6.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(128, 182, 20, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(60, 28, 22, 0.45)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(60, 28, 22, 0.36)';
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(108, 186);
-  ctx.lineTo(148, 186);
+  ctx.moveTo(110, 182);
+  ctx.lineTo(146, 182);
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(c);
@@ -307,10 +307,21 @@ function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMat
         varying vec3 vRestNrm;`,
       )
       .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        if (position.y > 1.672 && position.y < 1.736 && position.z > 0.015 && abs(position.x) < 0.084) {
+          objectNormal = normalize(mix(objectNormal, vec3(position.x * 3.5, 0.04, 1.0), 0.85));
+        }`,
+      )
+      .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vRestPos = position;
-        vRestNrm = normal;`,
+        if (position.y > 1.672 && position.y < 1.736 && position.z > 0.015 && abs(position.x) < 0.084) {
+          float faceArc = sqrt(max(0.0, 0.086 * 0.086 - position.x * position.x));
+          transformed.z = max(transformed.z, 0.022 + faceArc * 1.06);
+        }
+        vRestPos = transformed;
+        vRestNrm = objectNormal;`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -411,26 +422,26 @@ function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMat
             }
           }
         }
-        // 6. Neck (1.505 <= y < 1.605)
-        else if (rp.y < 1.605) {
+        // 6. Neck (1.505 <= y < 1.565)
+        else if (rp.y < 1.565) {
           col = uSkin;
         }
-        // 7. Realistic Human Head, Face Patch, Hair Fade & Athletic Headband (y >= 1.605)
+        // 7. Realistic Human Head, Face Patch, Hair Fade & Athletic Headband (y >= 1.565)
         else {
           col = uSkin;
-          // Front Face Patch (+Z, exact 19cm face span y in [1.62, 1.81])
-          if (rp.z > 0.042 && rp.y > 1.62 && rp.y < 1.81 && abs(rp.x) < 0.068) {
-            float fu = 0.5 + (rp.x / 0.136);
-            float fv = (rp.y - 1.62) / 0.19;
+          // Front Face Patch (+Z, exact 22cm anatomical span y in [1.57, 1.79])
+          if (rp.z > 0.038 && rp.y > 1.57 && rp.y < 1.79 && abs(rp.x) < 0.072) {
+            float fu = 0.5 + (rp.x / 0.144);
+            float fv = (rp.y - 1.57) / 0.22;
             col = texture2D(uFaceTex, vec2(clamp(fu, 0.02, 0.98), clamp(fv, 0.02, 0.98))).rgb;
           }
           // Hairline crown & natural tapered back-of-head hair
-          float hairLineY = rp.z > 0.025 ? 1.788 : (rp.z < -0.02 ? 1.655 : 1.735);
+          float hairLineY = rp.z > 0.025 ? 1.778 : (rp.z < -0.02 ? 1.645 : 1.725);
           if (rp.y > hairLineY) {
             col = uHair;
           }
           // Optional athletic fabric headband right across upper forehead
-          if (uHasHeadband > 0.5 && rp.y > 1.762 && rp.y < 1.790) {
+          if (uHasHeadband > 0.5 && rp.y > 1.752 && rp.y < 1.780) {
             col = uHeadband;
           }
         }
@@ -439,7 +450,7 @@ function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMat
       );
   };
 
-  mat.customProgramCacheKey = () => 'court-hero-basketball-human-v1';
+  mat.customProgramCacheKey = () => 'court-hero-basketball-human-v2';
   return mat;
 }
 
