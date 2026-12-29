@@ -3,14 +3,15 @@ import type { ArenaStyle } from '../types/game.ts';
 import hardwoodMapleUrl from '../assets/textures/hardwood_maple.jpg';
 import arenaCrowdUrl from '../assets/textures/arena_crowd.jpg';
 import gymBleachersUrl from '../assets/textures/gym_bleachers.jpg';
+import basketballLeatherUrl from '../assets/textures/basketball_leather.jpg';
 
 /**
  * Photorealistic PBR Texture Engine for Court Hero 3D:
  * - Real photographic varnished maple hardwood composited at 2048x2048 with court lines,
- *   semi-transparent paint (wood grain visible underneath), scuffs, roughness & bump maps
+ *   semi-transparent stained paint (wood grain clearly gleaming underneath), scuffs, roughness & bump maps
+ * - Real photographic pebbled composite leather basketball + recessed rubber seams & pebble bump map
  * - Real photographic darkened stadium crowd & local gym bleachers backdrop loaders
- * - Realistic painted human face textures (eyes, brows, nose shading, lips, stubble, fade)
- * - Breathable athletic micro-mesh cloth bump map + pro jersey textures with dorsal & folds
+ * - Live 3D glowing digital LED shot clock & stitched vinyl hydraulic stanchion padding
  * - Animated scrolling courtside LED ribbon boards & dynamic overhead Jumbotron
  */
 
@@ -35,6 +36,29 @@ function ensureHardwoodImage(onReady: (img: HTMLImageElement) => void): void {
     }
   };
   img.src = hardwoodMapleUrl;
+}
+
+let cachedBasketballImg: HTMLImageElement | null = null;
+let basketballLoadStarted = false;
+const basketballWaiters: Array<(img: HTMLImageElement) => void> = [];
+
+function ensureBasketballLeatherImage(onReady: (img: HTMLImageElement) => void): void {
+  if (cachedBasketballImg) {
+    onReady(cachedBasketballImg);
+    return;
+  }
+  basketballWaiters.push(onReady);
+  if (basketballLoadStarted) return;
+  basketballLoadStarted = true;
+
+  const img = new Image();
+  img.onload = () => {
+    cachedBasketballImg = img;
+    while (basketballWaiters.length > 0) {
+      basketballWaiters.shift()?.(img);
+    }
+  };
+  img.src = basketballLeatherUrl;
 }
 
 const backdropTexCache = new Map<string, THREE.Texture>();
@@ -167,7 +191,7 @@ export function createCourtTextures(params: {
       }
     }
 
-    // Painted 3-second key with realistic translucent stain so wood grain shows subtly through!
+    // Painted 3-second key with realistic translucent wood stain so real maple planks gleam through!
     const kx0 = toU(-2.45);
     const ky0 = toV(0);
     const kw = toU(2.45) - kx0;
@@ -176,13 +200,13 @@ export function createCourtTextures(params: {
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     ctx.fillStyle = params.homeColor;
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.58;
     ctx.fillRect(kx0, ky0, kw, kh);
     ctx.restore();
 
     ctx.save();
     ctx.fillStyle = params.homeColor;
-    ctx.globalAlpha = 0.62;
+    ctx.globalAlpha = 0.36;
     ctx.fillRect(kx0, ky0, kw, kh);
     ctx.restore();
 
@@ -328,41 +352,125 @@ export function createCourtTextures(params: {
 }
 
 export function createBasketballTexture(isMoneyball = false): THREE.CanvasTexture {
-  const w = 512;
-  const h = 256;
+  const w = 1024;
+  const h = 512;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  if (isMoneyball) {
-    ctx.fillStyle = '#b91c28';
-    ctx.fillRect(0, 0, w / 3, h);
-    ctx.fillStyle = '#f2efe8';
-    ctx.fillRect(w / 3, 0, w / 3, h);
-    ctx.fillStyle = '#173e8a';
-    ctx.fillRect((2 * w) / 3, 0, w / 3, h);
-  } else {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#ad4314');
-    grad.addColorStop(0.5, '#c9531d');
-    grad.addColorStop(1, '#9d390e');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-  }
+  const paintBall = (leatherImg: HTMLImageElement | null) => {
+    if (isMoneyball) {
+      ctx.fillStyle = '#b91c28';
+      ctx.fillRect(0, 0, w / 3, h);
+      ctx.fillStyle = '#f2efe8';
+      ctx.fillRect(w / 3, 0, w / 3, h);
+      ctx.fillStyle = '#173e8a';
+      ctx.fillRect((2 * w) / 3, 0, w / 3, h);
+      if (leatherImg) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 0.28;
+        ctx.drawImage(leatherImg, 0, 0, w / 2, h);
+        ctx.drawImage(leatherImg, w / 2, 0, w / 2, h);
+        ctx.restore();
+      }
+    } else if (leatherImg) {
+      ctx.drawImage(leatherImg, 0, 0, w / 2, h);
+      ctx.drawImage(leatherImg, w / 2, 0, w / 2, h);
+      // Warm official game-ball orange richness
+      ctx.save();
+      ctx.fillStyle = 'rgba(218, 92, 24, 0.22)';
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#ad4314');
+      grad.addColorStop(0.5, '#c9531d');
+      grad.addColorStop(1, '#9d390e');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
 
-  // Deep authentic leather pebble dimples
-  for (let y = 2; y < h; y += 5) {
-    for (let x = y % 10 === 0 ? 0 : 2; x < w; x += 5) {
-      ctx.fillStyle = 'rgba(35, 14, 4, 0.22)';
+    // Subtle embossed gold brand emblem on front panel
+    ctx.save();
+    ctx.fillStyle = isMoneyball ? 'rgba(24, 24, 28, 0.72)' : 'rgba(20, 14, 10, 0.62)';
+    ctx.font = '800 28px "Barlow Condensed", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('OFFICIAL GAME BALL', w * 0.5, h * 0.34);
+    ctx.font = '700 18px "Barlow Condensed", sans-serif';
+    ctx.fillStyle = 'rgba(240, 198, 90, 0.78)';
+    ctx.fillText('COURT HERO PRO', w * 0.5, h * 0.66);
+    ctx.restore();
+
+    // Recessed molded black rubber channel seams (with subtle bevel edge!)
+    const drawSeams = (color: string, width: number) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.5);
+      ctx.lineTo(w, h * 0.5);
+      ctx.moveTo(w * 0.25, 0);
+      ctx.lineTo(w * 0.25, h);
+      ctx.moveTo(w * 0.75, 0);
+      ctx.lineTo(w * 0.75, h);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.18);
+      ctx.bezierCurveTo(w * 0.12, h * 0.42, w * 0.38, h * 0.42, w * 0.5, h * 0.18);
+      ctx.bezierCurveTo(w * 0.62, h * 0.42, w * 0.88, h * 0.42, w, h * 0.18);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.82);
+      ctx.bezierCurveTo(w * 0.12, h * 0.58, w * 0.38, h * 0.58, w * 0.5, h * 0.82);
+      ctx.bezierCurveTo(w * 0.62, h * 0.58, w * 0.88, h * 0.58, w, h * 0.82);
+      ctx.stroke();
+    };
+
+    drawSeams('rgba(30, 16, 8, 0.35)', 17);
+    drawSeams('#13100d', 12.5);
+  };
+
+  paintBall(cachedBasketballImg);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+
+  if (!cachedBasketballImg) {
+    ensureBasketballLeatherImage((img) => {
+      paintBall(img);
+      tex.needsUpdate = true;
+    });
+  }
+  return tex;
+}
+
+export function createBasketballBumpTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#929292';
+  ctx.fillRect(0, 0, w, h);
+
+  // Fine rubber leather pebble micro-bumps
+  for (let y = 0; y < h; y += 3) {
+    for (let x = y % 6 === 0 ? 0 : 1; x < w; x += 3) {
+      ctx.fillStyle = '#d4d4d4';
       ctx.fillRect(x, y, 2, 2);
-      ctx.fillStyle = 'rgba(255, 190, 140, 0.08)';
-      ctx.fillRect(x + 1, y - 1, 1, 1);
+      ctx.fillStyle = '#5c5c5c';
+      ctx.fillRect(x + 1, y + 1, 1, 1);
     }
   }
 
-  // Molded black rubber channel seams
-  ctx.strokeStyle = '#14110e';
+  // Deep recessed channel seams
+  ctx.strokeStyle = '#181818';
   ctx.lineWidth = 7.5;
   ctx.beginPath();
   ctx.moveTo(0, h * 0.5);
@@ -373,7 +481,6 @@ export function createBasketballTexture(isMoneyball = false): THREE.CanvasTextur
   ctx.lineTo(w * 0.75, h);
   ctx.stroke();
 
-  ctx.lineWidth = 6.5;
   ctx.beginPath();
   ctx.moveTo(0, h * 0.18);
   ctx.bezierCurveTo(w * 0.12, h * 0.42, w * 0.38, h * 0.42, w * 0.5, h * 0.18);
@@ -386,9 +493,8 @@ export function createBasketballTexture(isMoneyball = false): THREE.CanvasTextur
   ctx.bezierCurveTo(w * 0.62, h * 0.58, w * 0.88, h * 0.58, w, h * 0.82);
   ctx.stroke();
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -877,6 +983,119 @@ export function createLedRibbonTexture(homeColor: string, awayColor: string, hom
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.repeat.set(2, 1);
+  return tex;
+}
+
+export function createShotClockCanvas(): {
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+} {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const texture = new THREE.CanvasTexture(c);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  updateShotClockCanvas(ctx, texture, 24);
+  return { ctx, texture };
+}
+
+export function updateShotClockCanvas(
+  ctx: CanvasRenderingContext2D,
+  texture: THREE.CanvasTexture,
+  seconds: number,
+): void {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  // Dark tinted anti-glare LED glass panel
+  ctx.fillStyle = '#07090e';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle unlit LED matrix dots
+  ctx.fillStyle = 'rgba(255, 65, 45, 0.08)';
+  for (let y = 10; y < h - 8; y += 8) {
+    for (let x = 10; x < w - 8; x += 8) {
+      ctx.fillRect(x, y, 3, 3);
+    }
+  }
+
+  const clamped = Math.max(0, seconds);
+  const label = clamped < 5 ? clamped.toFixed(1) : String(Math.ceil(clamped)).padStart(2, '0');
+  const urgent = clamped <= 5;
+  const ledColor = urgent ? '#ff3324' : '#ff6a1f';
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 84px "JetBrains Mono", "Barlow Condensed", monospace';
+  ctx.shadowColor = ledColor;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = ledColor;
+  ctx.fillText(label, w * 0.5, h * 0.54);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = urgent ? '#ffd6d0' : '#ffe3cf';
+  ctx.globalAlpha = 0.55;
+  ctx.fillText(label, w * 0.5, h * 0.54);
+  ctx.restore();
+
+  // Inner metallic bezel trim
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  texture.needsUpdate = true;
+}
+
+export function createStanchionPadTexture(homeColor: string, homeShort: string): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  // Rich padded vinyl gradient
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0, shadeHex(homeColor, -34));
+  grad.addColorStop(0.22, homeColor);
+  grad.addColorStop(0.78, homeColor);
+  grad.addColorStop(1, shadeHex(homeColor, -38));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle leather/vinyl grain & horizontal pad stitching seams
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+  for (const sy of [120, 260, 400]) {
+    ctx.fillRect(0, sy, w, 5);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(0, sy + 5, w, 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+  }
+
+  // Edge piping stitching
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([7, 5]);
+  ctx.strokeRect(12, 12, w - 24, h - 24);
+  ctx.setLineDash([]);
+
+  // Pro sponsor/arena graphic badge printed cleanly on front vinyl pad
+  const ink = isHexLight(homeColor) ? '#111622' : '#f8f5ef';
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = ink;
+  ctx.font = '800 58px "Barlow Condensed", sans-serif';
+  ctx.fillText(homeShort.toUpperCase().slice(0, 5), w * 0.5, 192);
+  ctx.font = '700 22px "Barlow Condensed", sans-serif';
+  ctx.globalAlpha = 0.72;
+  ctx.fillText('ARENA PRO', w * 0.5, 326);
+  ctx.fillText('COURT HERO', w * 0.5, 356);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return tex;
 }
 

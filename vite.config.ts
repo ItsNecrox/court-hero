@@ -6,6 +6,9 @@ export default defineConfig({
   server: {
     cors: true,
   },
+  preview: {
+    cors: true,
+  },
   build: {
     chunkSizeWarningLimit: 1000,
   },

@@ -1,92 +1,102 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { CourtActor } from '../types/game.ts';
 
-import humanUrl from '../assets/models/human.glb?url';
-import animIdleUrl from '../assets/models/anim_idle.glb?url';
-import animSprintUrl from '../assets/models/anim_sprint.glb?url';
-import animDefendUrl from '../assets/models/anim_defend.glb?url';
-import animJumpUrl from '../assets/models/anim_jump.glb?url';
-import animShootUrl from '../assets/models/anim_shoot.glb?url';
-import animPassUrl from '../assets/models/anim_pass.glb?url';
-import animCheerUrl from '../assets/models/anim_cheer.glb?url';
+// MIT-licensed Microsoft Rocketbox realistic 3D sports athlete + 30fps mocap clips (Meshopt + 1024px WebP PBR)
+import rocketboxPlayerUrl from '../assets/models/rocketbox_player.glb?url';
+import rocketboxAnimsUrl from '../assets/models/rocketbox-anims-male.glb?url';
 
 export type MocapClipKey = 'idle' | 'sprint' | 'defend' | 'jump' | 'shoot' | 'pass' | 'cheer';
 
-interface LoadedHumanAssets {
+interface LoadedRocketboxAssets {
   baseScene: THREE.Group;
-  clips: Record<MocapClipKey, THREE.AnimationClip>;
+  clips: {
+    idle: THREE.AnimationClip;
+    walk: THREE.AnimationClip;
+    wave: THREE.AnimationClip;
+  };
 }
 
-let cachedAssets: LoadedHumanAssets | null = null;
-let loadPromise: Promise<LoadedHumanAssets | null> | null = null;
-const readyCallbacks: Array<() => void> = [];
+let cachedAssets: LoadedRocketboxAssets | null = null;
+let loadPromise: Promise<LoadedRocketboxAssets | null> | null = null;
+
+function isHexLight(hex: string): boolean {
+  const c = new THREE.Color(hex);
+  return c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 0.58;
+}
+
+/**
+ * Strips horizontal (X, Z) root-motion drift from Bip01_Pelvis.position tracks
+ * while preserving authentic vertical stride bounce (Y), so the athlete moves
+ * smoothly in-place at actor.pos without sliding off-target.
+ */
+function stripHorizontalRootMotion(clip: THREE.AnimationClip): THREE.AnimationClip {
+  const cloned = clip.clone();
+  for (const track of cloned.tracks) {
+    if (track.name.endsWith('Pelvis.position') && track instanceof THREE.VectorKeyframeTrack) {
+      const vals = track.values;
+      if (vals.length >= 3) {
+        const x0 = vals[0];
+        const z0 = vals[2];
+        for (let i = 0; i < vals.length; i += 3) {
+          vals[i] = x0;
+          vals[i + 2] = z0;
+        }
+      }
+    }
+  }
+  return cloned;
+}
 
 export function areSkinnedHumanAssetsReady(): boolean {
   return cachedAssets !== null;
 }
 
-export function preloadSkinnedHumanAssets(onReady?: () => void): Promise<LoadedHumanAssets | null> {
-  if (cachedAssets) {
-    onReady?.();
-    return Promise.resolve(cachedAssets);
-  }
-  if (onReady) readyCallbacks.push(onReady);
+export function preloadSkinnedHumanAssets(): Promise<LoadedRocketboxAssets | null> {
+  if (cachedAssets) return Promise.resolve(cachedAssets);
   if (loadPromise) return loadPromise;
 
-  const loader = new GLTFLoader();
-  const loadOne = (url: string) =>
-    new Promise<THREE.Group & { _clips: THREE.AnimationClip[] }>((resolve, reject) => {
-      loader.load(
-        url,
-        (gltf) => {
-          const g = gltf.scene as THREE.Group & { _clips: THREE.AnimationClip[] };
-          g._clips = gltf.animations ?? [];
-          resolve(g);
-        },
-        undefined,
-        reject,
-      );
-    });
+  loadPromise = (async () => {
+    await MeshoptDecoder.ready;
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    loader.setCrossOrigin('');
 
-  loadPromise = Promise.all([
-    loadOne(humanUrl),
-    loadOne(animIdleUrl),
-    loadOne(animSprintUrl),
-    loadOne(animDefendUrl),
-    loadOne(animJumpUrl),
-    loadOne(animShootUrl),
-    loadOne(animPassUrl),
-    loadOne(animCheerUrl),
-  ])
-    .then(([base, idle, sprint, defend, jump, shoot, pass, cheer]) => {
-      const clips: Record<MocapClipKey, THREE.AnimationClip> = {
-        idle: idle._clips[0],
-        sprint: sprint._clips[0],
-        defend: defend._clips[0],
-        jump: jump._clips[0],
-        shoot: shoot._clips[0],
-        pass: pass._clips[0],
-        cheer: cheer._clips[0],
-      };
-      cachedAssets = { baseScene: base, clips };
-      while (readyCallbacks.length > 0) {
-        readyCallbacks.shift()?.();
+    const [playerGltf, animsGltf] = await Promise.all([
+      loader.loadAsync(rocketboxPlayerUrl),
+      loader.loadAsync(rocketboxAnimsUrl),
+    ]);
+
+    const findClip = (names: string[]): THREE.AnimationClip => {
+      for (const n of names) {
+        const hit = animsGltf.animations.find((c) => c.name === n);
+        if (hit) return stripHorizontalRootMotion(hit);
       }
-      return cachedAssets;
-    })
-    .catch((err) => {
-      console.warn('Could not load CC0 human GLB assets, keeping procedural fallback:', err);
-      return null;
-    });
+      return stripHorizontalRootMotion(animsGltf.animations[0]);
+    };
+
+    cachedAssets = {
+      baseScene: playerGltf.scene,
+      clips: {
+        idle: findClip(['idle_breathe', 'idle']),
+        walk: findClip(['walk', 'stroll']),
+        wave: findClip(['wave', 'talk', 'idle']),
+      },
+    };
+    return cachedAssets;
+  })().catch((err) => {
+    console.warn('Could not load Rocketbox athlete GLB assets, keeping fallback:', err);
+    return null;
+  });
 
   return loadPromise;
 }
 
 /**
- * Generates a dedicated 512x512 crisp pro jersey print texture (back dorsal + surname on left half,
- * front chest number on right half) sampled directly in the SkinnedMesh GLSL fragment shader!
+ * Generates a crisp 512x512 pro jersey print texture (left half = BACK surname + dorsal number,
+ * right half = FRONT chest bar + front number) composited cleanly over Rocketbox's cloth folds.
  */
 const printCache = new Map<string, THREE.CanvasTexture>();
 function getJerseyPrintTexture(
@@ -108,35 +118,38 @@ function getJerseyPrintTexture(
   ctx.clearRect(0, 0, w, h);
 
   const isLight = isHexLight(jerseyColor);
-  const ink = isLight ? '#141923' : '#f8f5ef';
-  const strokeInk = isLight ? accentColor : '#0a0d14';
+  const ink = isLight ? '#121824' : '#f8f5ef';
+  const strokeInk = isLight ? accentColor : '#090c12';
 
   // Left half [0..256]: BACK of jersey (Surname + Big Dorsal Number)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   if (lastName) {
-    ctx.font = '800 34px "Barlow Condensed", sans-serif';
+    ctx.font = '800 36px "Barlow Condensed", sans-serif';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = strokeInk;
+    ctx.strokeText(lastName.toUpperCase().slice(0, 11), 128, 108);
     ctx.fillStyle = ink;
-    ctx.fillText(lastName.toUpperCase().slice(0, 11), 128, 118);
+    ctx.fillText(lastName.toUpperCase().slice(0, 11), 128, 108);
   }
-  ctx.font = '800 170px "Barlow Condensed", sans-serif';
-  ctx.lineWidth = 10;
+  ctx.font = '800 185px "Barlow Condensed", sans-serif';
+  ctx.lineWidth = 11;
   ctx.strokeStyle = strokeInk;
   ctx.strokeText(String(number), 128, 286);
   ctx.fillStyle = ink;
   ctx.fillText(String(number), 128, 286);
 
-  // Right half [256..512]: FRONT of jersey (Accent chest bar + Front Number)
+  // Right half [256..512]: FRONT of jersey (Pro chest stripe + Front Number)
   ctx.fillStyle = accentColor;
-  ctx.globalAlpha = 0.35;
-  ctx.fillRect(284, 112, 200, 34);
+  ctx.globalAlpha = 0.85;
+  ctx.fillRect(280, 106, 208, 26);
   ctx.globalAlpha = 1;
-  ctx.font = '800 132px "Barlow Condensed", sans-serif';
-  ctx.lineWidth = 8;
+  ctx.font = '800 142px "Barlow Condensed", sans-serif';
+  ctx.lineWidth = 9;
   ctx.strokeStyle = strokeInk;
-  ctx.strokeText(String(number), 384, 275);
+  ctx.strokeText(String(number), 384, 272);
   ctx.fillStyle = ink;
-  ctx.fillText(String(number), 384, 275);
+  ctx.fillText(String(number), 384, 272);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -153,148 +166,32 @@ function getJerseyPrintTexture(
 }
 
 /**
- * Generates a realistic human face patch texture sampled directly on the front of the 7,399-vertex head!
+ * Patches the Rocketbox m026_body MeshStandardMaterial while preserving its 1024px WebP
+ * normal map, cloth folds, muscle shading, and roughness map!
  */
-const facePatchCache = new Map<string, THREE.CanvasTexture>();
-function getFacePatchTexture(skinTone: string, hairColor: string, seed: number): THREE.CanvasTexture {
-  const variant = Math.abs(seed) % 4;
-  const key = `${skinTone}|${hairColor}|${variant}`;
-  const hit = facePatchCache.get(key);
-  if (hit) return hit;
+function patchRocketboxBodyMaterial(origMat: THREE.MeshStandardMaterial, actor: CourtActor): THREE.MeshStandardMaterial {
+  const mat = origMat.clone();
+  mat.roughness = Math.max(0.52, mat.roughness);
+  mat.metalness = 0.02;
+  mat.envMapIntensity = 0.55;
 
-  const sz = 256;
-  const c = document.createElement('canvas');
-  c.width = sz;
-  c.height = sz;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = skinTone;
-  ctx.fillRect(0, 0, sz, sz);
-
-  // Subtle cheekbone / jaw warmth
-  const grad = ctx.createLinearGradient(0, 0, 0, sz);
-  grad.addColorStop(0, 'rgba(255,255,255,0.06)');
-  grad.addColorStop(0.6, 'rgba(0,0,0,0)');
-  grad.addColorStop(1, 'rgba(0,0,0,0.14)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, sz, sz);
-
-  // Soft natural eyebrows
-  ctx.strokeStyle = hairColor;
-  ctx.globalAlpha = 0.56;
-  ctx.lineWidth = 3.4;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(68, 92);
-  ctx.quadraticCurveTo(88, 86, 108, 92);
-  ctx.moveTo(148, 92);
-  ctx.quadraticCurveTo(168, 86, 188, 92);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  // Natural human eyes
-  for (const ex of [89, 167]) {
-    const ey = 110;
-    ctx.fillStyle = '#ece8e2';
-    ctx.beginPath();
-    ctx.ellipse(ex, ey, 11.5, 5.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#2d1e15';
-    ctx.beginPath();
-    ctx.arc(ex, ey, 4.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(ex + 1.6, ey - 1.6, 1.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(46, 32, 24, 0.55)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(ex - 11.5, ey - 0.5);
-    ctx.quadraticCurveTo(ex, ey - 6.5, ex + 11.5, ey - 0.5);
-    ctx.stroke();
-  }
-
-  // Subtle nostrils & nose shadow
-  ctx.fillStyle = 'rgba(40, 20, 10, 0.20)';
-  ctx.beginPath();
-  ctx.ellipse(122, 146, 3.6, 2.2, 0, 0, Math.PI * 2);
-  ctx.ellipse(134, 146, 3.6, 2.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Optional adult athletic beard / stubble
-  if (variant === 1 || variant === 2) {
-    ctx.fillStyle = hairColor;
-    ctx.globalAlpha = variant === 2 ? 0.30 : 0.16;
-    ctx.beginPath();
-    ctx.ellipse(128, 198, 56, 38, 0, 0, Math.PI);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(128, 170, 24, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-
-  // Realistic lips
-  ctx.fillStyle = 'rgba(115, 58, 48, 0.38)';
-  ctx.beginPath();
-  ctx.ellipse(128, 182, 20, 5.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(60, 28, 22, 0.36)';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(110, 182);
-  ctx.lineTo(146, 182);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  facePatchCache.set(key, tex);
-  return tex;
-}
-
-/**
- * Builds a custom PBR MeshStandardMaterial patched via onBeforeCompile so every single pixel
- * on the real 7,399-vertex SkinnedMesh human renders razor-sharp basketball attire:
- * - Pro tank-top jersey with V-neck collar, side stripes, dorsal surname & bold number
- * - Baggy shorts with waistband & side stripes
- * - Natural human skin with realistic face patch, hair fade, optional headband & sleeves
- * - Ribbed athletic crew socks & high-top basketball sneakers with cushioned white midsole
- */
-function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMaterial {
   const seed = actor.number * 31 + actor.name.length * 17;
   const lastName = actor.name.split(' ').slice(-1)[0] || actor.name;
   const printTex = getJerseyPrintTexture(actor.jerseyColor, actor.accentColor, actor.number, lastName);
-  const faceTex = getFacePatchTexture(actor.skinTone, actor.hairColor, seed);
 
-  const hasHeadband = Boolean(actor.headbandColor);
   const hasArmSleeve = actor.isHero || seed % 3 === 0;
   const hasKneeSleeve = actor.isHero || seed % 2 === 1;
 
   const uniforms = {
     uSkin: { value: new THREE.Color(actor.skinTone) },
-    uHair: { value: new THREE.Color(actor.hairColor) },
     uJersey: { value: new THREE.Color(actor.jerseyColor) },
     uAccent: { value: new THREE.Color(actor.accentColor) },
-    uHeadband: { value: new THREE.Color(actor.headbandColor || '#f4efe6') },
-    uHasHeadband: { value: hasHeadband ? 1.0 : 0.0 },
-    uSleeve: { value: new THREE.Color(actor.isHero ? '#151923' : '#f0ede6') },
+    uSleeve: { value: new THREE.Color(actor.isHero ? '#141821' : '#f2efe8') },
     uHasArmSleeve: { value: hasArmSleeve ? 1.0 : 0.0 },
     uHasKneeSleeve: { value: hasKneeSleeve ? 1.0 : 0.0 },
-    uSock: { value: new THREE.Color(actor.team === 'offense' ? '#f3f1eb' : '#1b202b') },
-    uShoe: { value: new THREE.Color(actor.isHero ? '#f5f2eb' : actor.jerseyColor) },
+    uSock: { value: new THREE.Color(actor.team === 'offense' ? '#f4f2ec' : '#1b202b') },
     uPrintTex: { value: printTex },
-    uFaceTex: { value: faceTex },
   };
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.68,
-    metalness: 0.02,
-    envMapIntensity: 0.55,
-  });
 
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -304,24 +201,13 @@ function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMat
         '#include <common>',
         `#include <common>
         varying vec3 vRestPos;
-        varying vec3 vRestNrm;`,
-      )
-      .replace(
-        '#include <beginnormal_vertex>',
-        `#include <beginnormal_vertex>
-        if (position.y > 1.672 && position.y < 1.736 && position.z > 0.015 && abs(position.x) < 0.084) {
-          objectNormal = normalize(mix(objectNormal, vec3(position.x * 3.5, 0.04, 1.0), 0.85));
-        }`,
+        varying vec2 vBodyUv;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        if (position.y > 1.672 && position.y < 1.736 && position.z > 0.015 && abs(position.x) < 0.084) {
-          float faceArc = sqrt(max(0.0, 0.086 * 0.086 - position.x * position.x));
-          transformed.z = max(transformed.z, 0.022 + faceArc * 1.06);
-        }
-        vRestPos = transformed;
-        vRestNrm = objectNormal;`,
+        vRestPos = position;
+        vBodyUv = uv;`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -329,230 +215,531 @@ function createBasketballHumanMaterial(actor: CourtActor): THREE.MeshStandardMat
         '#include <common>',
         `#include <common>
         varying vec3 vRestPos;
-        varying vec3 vRestNrm;
+        varying vec2 vBodyUv;
         uniform vec3 uSkin;
-        uniform vec3 uHair;
         uniform vec3 uJersey;
         uniform vec3 uAccent;
-        uniform vec3 uHeadband;
-        uniform float uHasHeadband;
         uniform vec3 uSleeve;
         uniform float uHasArmSleeve;
         uniform float uHasKneeSleeve;
         uniform vec3 uSock;
-        uniform vec3 uShoe;
-        uniform sampler2D uPrintTex;
-        uniform sampler2D uFaceTex;`,
+        uniform sampler2D uPrintTex;`,
       )
       .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        vec3 rp = vRestPos;
-        vec3 col = uSkin;
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 orig = diffuseColor.rgb;
+        float origLum = dot(orig, vec3(0.2126, 0.7152, 0.0722));
+        vec2 buv = vBodyUv;
+        vec3 outCol = orig;
 
-        // 1. High-top basketball sneakers (y < 0.095)
-        if (rp.y < 0.095) {
-          col = uShoe;
-          if (rp.y < 0.030) {
-            col = vec3(0.95, 0.94, 0.91); // crisp cushioned white midsole
-          } else if (rp.y > 0.082) {
-            col = uAccent; // ankle collar trim
-          }
-        }
-        // 2. Ribbed athletic crew socks (0.095 <= y < 0.225)
-        else if (rp.y < 0.225) {
-          col = uSock;
-          if (rp.y > 0.205 && rp.y < 0.218) col = uAccent;
-        }
-        // 3. Calves & optional knee compression sleeve (0.225 <= y < 0.56)
-        else if (rp.y < 0.56) {
-          col = uSkin;
-          if (uHasKneeSleeve > 0.5 && rp.x > 0.0 && rp.y > 0.43 && rp.y < 0.545) {
-            col = uSleeve;
-          }
-        }
-        // 4. Pro Basketball Shorts (0.56 <= y < 0.965)
-        else if (rp.y < 0.965) {
-          col = uJersey;
-          if (rp.y > 0.940) col = uAccent; // waistband stripe
-          else if (rp.y < 0.585) col = uAccent; // bottom hem trim
-          else if (abs(rp.x) > 0.132 && abs(rp.z) < 0.045) col = uAccent; // athletic side stripe
-        }
-        // 5. Torso Tank-Top Jersey vs Arms (0.965 <= y < 1.505)
-        else if (rp.y < 1.505) {
-          float armCut = 0.188 - max(0.0, rp.y - 1.32) * 0.16;
-          if (abs(rp.x) < armCut) {
-            // Check V-neck front cutout (z > 0) & back scoop cutout (z < 0)
-            float vNeckDepth = rp.z > 0.0 ? (1.495 - max(0.0, 0.095 - abs(rp.x)) * 1.15) : (1.50 - max(0.0, 0.08 - abs(rp.x)) * 0.6);
-            if (rp.y > vNeckDepth) {
-              col = uSkin;
-            } else if (rp.y > vNeckDepth - 0.016 || abs(rp.x) > armCut - 0.016) {
-              col = uAccent; // collar & armhole rib-knit piping
-            } else {
-              col = uJersey;
-              // Side jersey gusset stripe
-              if (abs(rp.x) > armCut - 0.05 && abs(rp.z) < 0.048) {
-                col = uAccent;
-              }
-              // Subtle jersey mesh weave modulation
-              float mesh = sin(rp.x * 260.0) * sin(rp.y * 260.0) * 0.025;
-              col += vec3(mesh);
+        // 1. Tank-Top Basketball Jersey (exact central UV island, preserving Rocketbox cloth folds!)
+        bool inJerseyIsland = buv.x > 0.312 && buv.x < 0.688 && buv.y > 0.032 && buv.y < 0.858;
+        bool isBlueFabric = orig.b > orig.r * 1.15 + 0.012;
+        if (inJerseyIsland && isBlueFabric) {
+          float isTrimPanel = smoothstep(0.082, 0.135, origLum);
+          float foldShade = clamp(mix(origLum / 0.058, origLum / 0.185, isTrimPanel), 0.56, 1.34);
+          vec3 baseFabric = mix(uJersey, mix(uJersey, uAccent, 0.68), isTrimPanel);
+          outCol = baseFabric * foldShade;
 
-              // Sample crisp Dorsal Surname + Number on BACK (z < -0.025)
-              if (rp.z < -0.025 && rp.y > 1.04 && rp.y < 1.44 && abs(rp.x) < 0.135) {
-                float u = 0.25 + (-rp.x / 0.27) * 0.5;
-                float v = (rp.y - 1.04) / 0.40;
-                vec4 pr = texture2D(uPrintTex, vec2(clamp(u, 0.01, 0.49), clamp(v, 0.01, 0.99)));
-                col = mix(col, pr.rgb, pr.a);
-              }
-              // Sample Front Chest Number on FRONT (z > 0.025)
-              else if (rp.z > 0.025 && rp.y > 1.06 && rp.y < 1.40 && abs(rp.x) < 0.125) {
-                float u = 0.75 + (rp.x / 0.25) * 0.5;
-                float v = (rp.y - 1.06) / 0.34;
-                vec4 pr = texture2D(uPrintTex, vec2(clamp(u, 0.51, 0.99), clamp(v, 0.01, 0.99)));
-                col = mix(col, pr.rgb, pr.a);
-              }
-            }
-          } else {
-            // Arms & Hands
-            col = uSkin;
-            // Pro shooting sleeve on right arm (rp.x < -0.22)
-            if (uHasArmSleeve > 0.5 && rp.x < -0.22 && rp.x > -0.68) {
-              col = uSleeve;
-            }
+          // Subtle pro athletic breathable jersey mesh micro-weave
+          float weave = sin(buv.x * 780.0) * sin(buv.y * 780.0) * 0.018;
+          outCol += vec3(weave * foldShade);
+
+          // Crisp Dorsal Surname + Big Number on BACK (v in [0.08, 0.34], top shoulders near 0.34)
+          if (buv.x > 0.385 && buv.x < 0.615 && buv.y > 0.08 && buv.y < 0.34) {
+            float pu = ((0.615 - buv.x) / 0.23) * 0.5;
+            float pv = (buv.y - 0.08) / 0.26;
+            vec4 pr = texture2D(uPrintTex, vec2(clamp(pu, 0.01, 0.49), clamp(pv, 0.01, 0.99)));
+            outCol = mix(outCol, pr.rgb * clamp(foldShade * 0.96, 0.65, 1.15), pr.a);
+          }
+          // Crisp Chest Stripe + Front Number on FRONT (v in [0.57, 0.81], top collar near 0.57)
+          else if (buv.x > 0.385 && buv.x < 0.615 && buv.y > 0.57 && buv.y < 0.81) {
+            float pu = 0.5 + ((buv.x - 0.385) / 0.23) * 0.5;
+            float pv = (0.81 - buv.y) / 0.24;
+            vec4 pr = texture2D(uPrintTex, vec2(clamp(pu, 0.51, 0.99), clamp(pv, 0.01, 0.99)));
+            outCol = mix(outCol, pr.rgb * clamp(foldShade * 0.96, 0.65, 1.15), pr.a);
           }
         }
-        // 6. Neck (1.505 <= y < 1.565)
-        else if (rp.y < 1.565) {
-          col = uSkin;
+        // 2. Basketball Shorts (top-left & top-right UV islands, preserving every fabric crease!)
+        else if ((buv.x < 0.312 || buv.x > 0.688) && buv.y < 0.205) {
+          float shortShade = clamp(origLum / 0.54, 0.50, 1.24);
+          bool isBandOrHem = buv.y < 0.032 || buv.y > 0.178;
+          vec3 sCol = isBandOrHem ? uAccent : uJersey;
+          outCol = sCol * shortShade;
         }
-        // 7. Realistic Human Head, Face Patch, Hair Fade & Athletic Headband (y >= 1.565)
+        // 3. Athletic Crew Socks (upper shin band)
+        else if ((buv.x < 0.312 || buv.x > 0.688) && buv.y > 0.422 && buv.y < 0.488) {
+          float sockShade = clamp(origLum / 0.48, 0.55, 1.2);
+          bool isSockStripe = buv.y > 0.432 && buv.y < 0.448;
+          outCol = (isSockStripe ? uAccent : uSock) * sockShade;
+        }
+        // 4. Photorealistic Basketball Sneakers (preserve laces/mesh/sole, tint accent swoosh!)
+        else if (buv.y > 0.835 && buv.x > 0.205 && buv.x < 0.795) {
+          outCol = orig;
+          if (orig.r > orig.g * 1.45 + 0.035) {
+            outCol = mix(orig, uAccent * clamp(origLum * 3.2, 0.45, 1.2), 0.85);
+          }
+        }
+        // 5. Realistic Muscular Human Skin (arms, shoulders, hands, thighs, calves)
         else {
-          col = uSkin;
-          // Front Face Patch (+Z, exact 22cm anatomical span y in [1.57, 1.79])
-          if (rp.z > 0.038 && rp.y > 1.57 && rp.y < 1.79 && abs(rp.x) < 0.072) {
-            float fu = 0.5 + (rp.x / 0.144);
-            float fv = (rp.y - 1.57) / 0.22;
-            col = texture2D(uFaceTex, vec2(clamp(fu, 0.02, 0.98), clamp(fv, 0.02, 0.98))).rgb;
+          vec3 baseSkinRef = vec3(0.49, 0.28, 0.19);
+          vec3 skinRatio = clamp(uSkin / max(baseSkinRef, vec3(0.05)), vec3(0.18), vec3(1.85));
+          outCol = orig * mix(vec3(1.0), skinRatio, 0.88);
+
+          // Optional pro compression shooting sleeve on right arm
+          if (uHasArmSleeve > 0.5 && vRestPos.x < -0.22 && vRestPos.y > 0.96 && vRestPos.y < 1.40) {
+            float sleeveShade = clamp(origLum / 0.36, 0.55, 1.22);
+            outCol = uSleeve * sleeveShade;
           }
-          // Hairline crown & natural tapered back-of-head hair
-          float hairLineY = rp.z > 0.025 ? 1.778 : (rp.z < -0.02 ? 1.645 : 1.725);
-          if (rp.y > hairLineY) {
-            col = uHair;
-          }
-          // Optional athletic fabric headband right across upper forehead
-          if (uHasHeadband > 0.5 && rp.y > 1.752 && rp.y < 1.780) {
-            col = uHeadband;
+          // Optional pro knee compression sleeve on left leg
+          if (uHasKneeSleeve > 0.5 && vRestPos.x > 0.02 && vRestPos.y > 0.40 && vRestPos.y < 0.56) {
+            float kShade = clamp(origLum / 0.36, 0.55, 1.22);
+            outCol = uSleeve * kShade;
           }
         }
 
-        diffuseColor.rgb *= col;`,
+        diffuseColor.rgb = outCol;`,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `// Subtle arena overhead spotlight Fresnel rim-highlight for broadcast 2K pop
+        vec3 nView = normalize(normal);
+        vec3 vDir = normalize(vViewPosition);
+        float rim = pow(1.0 - max(dot(nView, vDir), 0.0), 3.2);
+        gl_FragColor.rgb += vec3(0.95, 0.92, 0.86) * rim * 0.14;
+        #include <dithering_fragment>`,
       );
   };
 
-  mat.customProgramCacheKey = () => 'court-hero-basketball-human-v2';
+  mat.customProgramCacheKey = () => 'court-hero-rocketbox-body-v2';
   return mat;
+}
+
+/**
+ * Patches Rocketbox m026_head MeshStandardMaterial to preserve photorealistic eyes, eyebrows,
+ * lips, pores, ears, and 1024px hair strand normal map while smoothly adapting skin & hair tone!
+ */
+function patchRocketboxHeadMaterial(origMat: THREE.MeshStandardMaterial, actor: CourtActor): THREE.MeshStandardMaterial {
+  const mat = origMat.clone();
+  mat.roughness = Math.max(0.56, mat.roughness);
+  mat.metalness = 0.0;
+  mat.envMapIntensity = 0.45;
+
+  const uniforms = {
+    uSkin: { value: new THREE.Color(actor.skinTone) },
+    uHair: { value: new THREE.Color(actor.hairColor) },
+  };
+
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vHeadUv;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vHeadUv = uv;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vHeadUv;
+        uniform vec3 uSkin;
+        uniform vec3 uHair;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 orig = diffuseColor.rgb;
+        float origLum = dot(orig, vec3(0.2126, 0.7152, 0.0722));
+        vec2 huv = vHeadUv;
+        vec3 outCol = orig;
+
+        // Keep eyes, sclera, iris, and mouth interior (v > 0.70) 100% photorealistic & untouched!
+        if (huv.y < 0.70) {
+          // Uniform hair strand mask across top, sides, and full back of scalp (never hits warm face/ears!)
+          float warmth = orig.r - orig.b;
+          float isDarkHair = smoothstep(0.16, 0.05, origLum) * smoothstep(0.58, 0.44, huv.y);
+          float isBackScalp = smoothstep(0.22, 0.30, abs(huv.x - 0.5)) * smoothstep(0.54, 0.38, huv.y) * smoothstep(0.20, 0.09, warmth);
+          float hairMask = clamp(max(isDarkHair, isBackScalp), 0.0, 1.0);
+
+          // Skin-tone shift preserving pores, lips, ears & stubble
+          vec3 baseSkinRef = vec3(0.52, 0.31, 0.22);
+          vec3 skinRatio = clamp(uSkin / max(baseSkinRef, vec3(0.05)), vec3(0.18), vec3(1.75));
+          vec3 skinTinted = orig * mix(vec3(1.0), skinRatio, 0.85);
+
+          // Hair-tone shift preserving 1024px strand texture cleanly
+          float hairLum = clamp(origLum / 0.068, 0.40, 1.55);
+          vec3 hairTinted = mix(orig, uHair * hairLum, 0.82);
+
+          outCol = mix(skinTinted, hairTinted, hairMask);
+        }
+
+        diffuseColor.rgb = outCol;`,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `vec3 nView = normalize(normal);
+        vec3 vDir = normalize(vViewPosition);
+        float rim = pow(1.0 - max(dot(nView, vDir), 0.0), 3.4);
+        gl_FragColor.rgb += vec3(0.95, 0.90, 0.82) * rim * 0.11;
+        #include <dithering_fragment>`,
+      );
+  };
+
+  mat.customProgramCacheKey = () => 'court-hero-rocketbox-head-v2';
+  return mat;
+}
+
+interface RocketboxBones {
+  pelvis: THREE.Bone | null;
+  spine1: THREE.Bone | null;
+  spine2: THREE.Bone | null;
+  head: THREE.Bone | null;
+  lUpperArm: THREE.Bone | null;
+  lForearm: THREE.Bone | null;
+  rUpperArm: THREE.Bone | null;
+  rForearm: THREE.Bone | null;
+  rHand: THREE.Bone | null;
+  lThigh: THREE.Bone | null;
+  lCalf: THREE.Bone | null;
+  rThigh: THREE.Bone | null;
+  rCalf: THREE.Bone | null;
 }
 
 export interface SkinnedPlayerInstance {
   model: THREE.Object3D;
   mixer: THREE.AnimationMixer;
-  actions: Record<MocapClipKey, THREE.AnimationAction>;
-  activeClip: MocapClipKey;
-  material: THREE.MeshStandardMaterial;
+  actions: {
+    idle: THREE.AnimationAction;
+    walk: THREE.AnimationAction;
+    wave: THREE.AnimationAction;
+  };
+  activeBaseClip: 'idle' | 'walk' | 'wave';
+  materials: THREE.MeshStandardMaterial[];
   rightHandBone: THREE.Object3D | null;
+  bones: RocketboxBones;
+  poseBlend: {
+    shoot: number;
+    pass: number;
+    defend: number;
+    dribble: number;
+    cheer: number;
+    dunk: number;
+  };
+  animTime: number;
 }
+
+const sharedHeadbandGeo = (() => {
+  const geo = new THREE.TorusGeometry(0.106, 0.015, 12, 32);
+  geo.scale(0.92, 1.14, 1.0);
+  return geo;
+})();
 
 export function createSkinnedPlayerInstance(actor: CourtActor): SkinnedPlayerInstance | null {
   if (!cachedAssets) return null;
 
   const clone = SkeletonUtils.clone(cachedAssets.baseScene);
-  // Scale 1.83m base human up to ~1.98m athletic pro basketball build!
-  const heightScale = actor.isHero ? 1.09 : 1.06 + ((actor.number % 5) - 2) * 0.018;
+  // Scale 1.81m Rocketbox athlete to ~1.97m pro basketball height (with natural teammate variance!)
+  const heightScale = actor.isHero ? 1.09 : 1.06 + ((actor.number % 5) - 2) * 0.019;
   clone.scale.setScalar(heightScale);
 
-  const material = createBasketballHumanMaterial(actor);
-  let rightHandBone: THREE.Object3D | null = null;
+  const materials: THREE.MeshStandardMaterial[] = [];
+  const bones: RocketboxBones = {
+    pelvis: null,
+    spine1: null,
+    spine2: null,
+    head: null,
+    lUpperArm: null,
+    lForearm: null,
+    rUpperArm: null,
+    rForearm: null,
+    rHand: null,
+    lThigh: null,
+    lCalf: null,
+    rThigh: null,
+    rCalf: null,
+  };
 
   clone.traverse((obj) => {
     if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
       const sm = obj as THREE.SkinnedMesh;
-      sm.material = material;
+      const origMat = sm.material as THREE.MeshStandardMaterial;
+      if (origMat && origMat.isMeshStandardMaterial) {
+        const isHead = origMat.name.toLowerCase().includes('head') || sm.name === 'm026_hipoly_81_bones';
+        const patched = isHead
+          ? patchRocketboxHeadMaterial(origMat, actor)
+          : patchRocketboxBodyMaterial(origMat, actor);
+        sm.material = patched;
+        materials.push(patched);
+      }
       sm.castShadow = true;
       sm.receiveShadow = true;
       sm.frustumCulled = false;
     }
-    if (obj.name === 'hand_r') {
-      rightHandBone = obj;
+
+    if ((obj as THREE.Bone).isBone) {
+      const b = obj as THREE.Bone;
+      switch (b.name) {
+        case 'Bip01_Pelvis':
+          bones.pelvis = b;
+          break;
+        case 'Bip01_Spine1':
+          bones.spine1 = b;
+          break;
+        case 'Bip01_Spine2':
+          bones.spine2 = b;
+          break;
+        case 'Bip01_Head':
+          bones.head = b;
+          break;
+        case 'Bip01_L_UpperArm':
+          bones.lUpperArm = b;
+          break;
+        case 'Bip01_L_Forearm':
+          bones.lForearm = b;
+          break;
+        case 'Bip01_R_UpperArm':
+          bones.rUpperArm = b;
+          break;
+        case 'Bip01_R_Forearm':
+          bones.rForearm = b;
+          break;
+        case 'Bip01_R_Hand':
+          bones.rHand = b;
+          break;
+        case 'Bip01_L_Thigh':
+          bones.lThigh = b;
+          break;
+        case 'Bip01_L_Calf':
+          bones.lCalf = b;
+          break;
+        case 'Bip01_R_Thigh':
+          bones.rThigh = b;
+          break;
+        case 'Bip01_R_Calf':
+          bones.rCalf = b;
+          break;
+      }
     }
   });
+
+  // Attach real 3D fabric headband to Bip01_Head if actor wears one!
+  if (actor.headbandColor && bones.head) {
+    const hbMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(actor.headbandColor),
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    const hb = new THREE.Mesh(sharedHeadbandGeo, hbMat);
+    // Bip01_Head local X points UP toward crown, Y points FORWARD (+Z), Z points RIGHT (+X)
+    hb.rotation.y = Math.PI / 2;
+    hb.position.set(0.115, 0.012, 0);
+    bones.head.add(hb);
+    materials.push(hbMat);
+  }
 
   const mixer = new THREE.AnimationMixer(clone);
-  const actions = {} as Record<MocapClipKey, THREE.AnimationAction>;
-  (Object.keys(cachedAssets.clips) as MocapClipKey[]).forEach((key) => {
-    const action = mixer.clipAction(cachedAssets!.clips[key]);
-    if (key === 'shoot' || key === 'pass' || key === 'jump') {
-      action.setLoop(THREE.LoopOnce, 1);
-      action.clampWhenFinished = true;
-    } else {
-      action.setLoop(THREE.LoopRepeat, Infinity);
-    }
-    actions[key] = action;
-  });
+  const idleAction = mixer.clipAction(cachedAssets.clips.idle);
+  const walkAction = mixer.clipAction(cachedAssets.clips.walk);
+  const waveAction = mixer.clipAction(cachedAssets.clips.wave);
 
-  actions.idle.play();
+  idleAction.setLoop(THREE.LoopRepeat, Infinity);
+  walkAction.setLoop(THREE.LoopRepeat, Infinity);
+  waveAction.setLoop(THREE.LoopRepeat, Infinity);
+
+  idleAction.play();
 
   return {
     model: clone,
     mixer,
-    actions,
-    activeClip: 'idle',
-    material,
-    rightHandBone,
+    actions: { idle: idleAction, walk: walkAction, wave: waveAction },
+    activeBaseClip: 'idle',
+    materials,
+    rightHandBone: bones.rHand,
+    bones,
+    poseBlend: { shoot: 0, pass: 0, defend: 0, dribble: 0, cheer: 0, dunk: 0 },
+    animTime: (actor.number * 0.73) % 4,
   };
 }
 
+// Reusable scratch objects for zero-GC per-frame procedural basketball bone overlays
+const _rootWorldQuat = new THREE.Quaternion();
+const _boneWorldQuat = new THREE.Quaternion();
+const _invBoneQuat = new THREE.Quaternion();
+const _worldAxis = new THREE.Vector3();
+const _localAxis = new THREE.Vector3();
+const _deltaQuat = new THREE.Quaternion();
+
+/**
+ * Rotates a bone cleanly around a character-local axis (+X right, +Y up, +Z forward)
+ * regardless of 3ds Max Bip01 bone roll conventions!
+ */
+function applyCharAxisDelta(
+  root: THREE.Object3D,
+  bone: THREE.Bone | null,
+  cx: number,
+  cy: number,
+  cz: number,
+  angleRad: number,
+): void {
+  if (!bone || Math.abs(angleRad) < 0.002) return;
+  root.getWorldQuaternion(_rootWorldQuat);
+  bone.getWorldQuaternion(_boneWorldQuat);
+  _worldAxis.set(cx, cy, cz).normalize().applyQuaternion(_rootWorldQuat);
+  _invBoneQuat.copy(_boneWorldQuat).invert();
+  _localAxis.copy(_worldAxis).applyQuaternion(_invBoneQuat).normalize();
+  _deltaQuat.setFromAxisAngle(_localAxis, angleRad);
+  bone.quaternion.multiply(_deltaQuat);
+}
+
+/**
+ * Updates the Rocketbox AnimationMixer AND layers authentic basketball-specific upper/lower-body
+ * biomechanics (jump-shot gooseneck form, dribbling bounce, chest pass, defensive stance, dunk).
+ */
 export function updateSkinnedPlayerAnimation(
   inst: SkinnedPlayerInstance,
   actor: CourtActor,
   dt: number,
   speed: number,
 ): void {
-  let desired: MocapClipKey = 'idle';
-  if (actor.pose === 'celebrate') desired = 'cheer';
-  else if (actor.pose === 'shoot' || actor.pose === 'dunk') desired = 'shoot';
-  else if (actor.pose === 'pass') desired = 'pass';
-  else if (actor.pose === 'jump_block' || actor.z > 0.16) desired = 'jump';
-  else if (actor.pose === 'defend') desired = speed > 0.55 ? 'sprint' : 'defend';
-  else if (speed > 0.45) desired = 'sprint';
-  else desired = 'idle';
+  const safeDt = Math.min(Math.max(dt, 0.001), 0.06);
+  inst.animTime += safeDt;
 
-  if (desired !== inst.activeClip) {
-    const prev = inst.actions[inst.activeClip];
-    const next = inst.actions[desired];
-    next.reset();
-    if (desired === 'sprint') {
-      next.timeScale = Math.max(0.85, Math.min(1.45, speed * 0.36));
-    } else if (desired === 'shoot' || desired === 'pass') {
-      next.timeScale = 1.55;
-    } else {
-      next.timeScale = 1.0;
-    }
-    next.play();
-    prev.crossFadeTo(next, 0.16, false);
-    inst.activeClip = desired;
-  } else if (desired === 'sprint') {
-    inst.actions.sprint.timeScale = Math.max(0.85, Math.min(1.45, speed * 0.36));
+  // 1. Choose base Rocketbox mocap clip (idle / athletic run / celebration wave)
+  let targetBase: 'idle' | 'walk' | 'wave' = 'idle';
+  let timeScale = 1.0;
+
+  if (actor.pose === 'celebrate') {
+    targetBase = 'wave';
+    timeScale = 1.25;
+  } else if (speed > 0.45 && actor.z < 0.2) {
+    targetBase = 'walk';
+    // Scale Rocketbox walk speed cleanly up to a crisp athletic basketball jog/sprint
+    timeScale = THREE.MathUtils.clamp(speed * 0.46, 0.95, 2.25);
+  } else {
+    targetBase = 'idle';
+    timeScale = 1.0;
   }
 
-  inst.mixer.update(dt);
-}
+  if (targetBase !== inst.activeBaseClip) {
+    const prev = inst.actions[inst.activeBaseClip];
+    const next = inst.actions[targetBase];
+    next.reset().setEffectiveTimeScale(timeScale).setEffectiveWeight(1).play();
+    prev.crossFadeTo(next, 0.16, false);
+    inst.activeBaseClip = targetBase;
+  } else {
+    inst.actions[inst.activeBaseClip].setEffectiveTimeScale(timeScale);
+  }
 
-function isHexLight(hex: string): boolean {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return (r * 299 + g * 587 + b * 114) / 1000 > 175;
+  inst.mixer.update(safeDt);
+
+  // 2. Smoothly blend authentic basketball posture weights
+  const blendRate = Math.min(1, safeDt * 11);
+  const wantShoot = actor.pose === 'shoot' ? 1 : 0;
+  const wantPass = actor.pose === 'pass' ? 1 : 0;
+  const wantDunk = actor.pose === 'dunk' ? 1 : 0;
+  const wantDefend = actor.team === 'defense' || actor.pose === 'jump_block' ? 1 : 0;
+  const wantDribble = actor.hasBall && actor.pose !== 'shoot' && actor.pose !== 'pass' && actor.pose !== 'dunk' && actor.pose !== 'celebrate' ? 1 : 0;
+  const wantCheer = actor.pose === 'celebrate' ? 1 : 0;
+
+  const pb = inst.poseBlend;
+  pb.shoot = THREE.MathUtils.lerp(pb.shoot, wantShoot, blendRate);
+  pb.pass = THREE.MathUtils.lerp(pb.pass, wantPass, blendRate);
+  pb.dunk = THREE.MathUtils.lerp(pb.dunk, wantDunk, blendRate);
+  pb.defend = THREE.MathUtils.lerp(pb.defend, wantDefend, blendRate);
+  pb.dribble = THREE.MathUtils.lerp(pb.dribble, wantDribble, blendRate);
+  pb.cheer = THREE.MathUtils.lerp(pb.cheer, wantCheer, blendRate);
+
+  const b = inst.bones;
+  inst.model.updateMatrixWorld(true);
+
+  // 3. Layer basketball biomechanics in clean character-local space!
+  // A) Triple-threat / Ball-handling & dribbling stance
+  if (pb.dribble > 0.02) {
+    const w = pb.dribble;
+    const bounce = Math.sin(inst.animTime * 8.5) * 0.16 * w;
+    // Slight athletic forward knee/torso readiness
+    applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.16 * w);
+    // Right arm bent forward dribbling / holding ball near hip-chest
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (-0.52 + bounce) * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.22 * w);
+    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, (-0.75 + bounce * 1.4) * w);
+    // Left off-arm bent up protecting the ball
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -0.45 * w);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.25 * w);
+    applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.82 * w);
+  }
+
+  // B) Authentic Jump-Shot Release & Gooseneck Follow-Through!
+  if (pb.shoot > 0.02) {
+    const w = pb.shoot;
+    applyCharAxisDelta(inst.model, b.spine2, 1, 0, 0, -0.10 * w);
+    // Right shooting arm raised high overhead toward the rim
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -2.18 * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.18 * w);
+    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.32 * w);
+    // Left guide hand supporting cleanly beside the ball
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -1.85 * w);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.22 * w);
+    applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.58 * w);
+  }
+
+  // C) Crisp Chest / Overhead Pass Extension
+  if (pb.pass > 0.02) {
+    const w = pb.pass;
+    applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.14 * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -1.28 * w);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -1.22 * w);
+    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.25 * w);
+    applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.25 * w);
+  }
+
+  // D) Active Defensive Stance & Vertical Shot Contest!
+  if (pb.defend > 0.02) {
+    const w = pb.defend;
+    const isContesting = actor.pose === 'jump_block' || actor.z > 0.22;
+    if (isContesting) {
+      // High vertical contest arms straight up!
+      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -2.55 * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -2.45 * w);
+    } else {
+      // Low athletic defensive slide with wide active hands!
+      const sway = Math.sin(inst.animTime * 4.2) * 0.08 * w;
+      applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.28 * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, (0.68 + sway) * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -0.55 * w);
+      applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.62 * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, (-0.72 + sway) * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -0.78 * w);
+      applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.45 * w);
+    }
+  }
+
+  // E) Explosive Rim-Reaching Dunk!
+  if (pb.dunk > 0.02) {
+    const w = pb.dunk;
+    applyCharAxisDelta(inst.model, b.spine2, 1, 0, 0, -0.18 * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -2.65 * w);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -2.35 * w);
+    applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, -0.55 * w);
+    applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.72 * w);
+  }
+
+  // F) Victory Fist-Pump Celebration
+  if (pb.cheer > 0.02) {
+    const w = pb.cheer;
+    const pump = Math.sin(inst.animTime * 7.0) * 0.22 * w;
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, (-2.25 + pump) * w);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.42 * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (-2.35 - pump) * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.42 * w);
+  }
 }

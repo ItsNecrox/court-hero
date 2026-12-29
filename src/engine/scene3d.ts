@@ -1,17 +1,22 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import type { ArenaStyle, Vec2 } from '../types/game.ts';
 import { COURT_HALF_WIDTH, COURT_LENGTH, HOOP_POS, RIM_RADIUS, clamp, lerp } from './math.ts';
 import { createPlayerRig3D, makeStyleKey, updatePlayerRig3D, type PlayerRig3D } from './playerRig3d.ts';
 import { renderCourtScene, type RenderContextState } from './renderer.ts';
 import {
   createBackboardTexture,
+  createBasketballBumpTexture,
   createBasketballTexture,
   createCourtTextures,
   createJumbotronCanvas,
   createLedRibbonTexture,
+  createShotClockCanvas,
+  createStanchionPadTexture,
   getArenaBackdropTexture,
   paintJumbotronCanvas,
+  updateShotClockCanvas,
 } from './textures3d.ts';
 
 export type CameraMode3D = 'score_hero' | 'broadcast' | 'preview';
@@ -55,6 +60,7 @@ export class CourtStage3D {
   private camPos = new THREE.Vector3(0, 6.2, 14.8);
   private camLook = new THREE.Vector3(0, 1.5, 3.0);
   private lastClockRendered = -999;
+  private lastShotClockText = '';
   private lastScoreKey = '';
 
   private playerRigs = new Map<string, PlayerRig3D>();
@@ -71,6 +77,9 @@ export class CourtStage3D {
   private backboardTexNormal: THREE.CanvasTexture | null = null;
   private backboardTexBuzzer: THREE.CanvasTexture | null = null;
   private lastBuzzerState = false;
+  private shotClockCtx: CanvasRenderingContext2D | null = null;
+  private shotClockTex: THREE.CanvasTexture | null = null;
+  private floorReflector: Reflector | null = null;
 
   private jumbotronCtx: CanvasRenderingContext2D | null = null;
   private jumbotronTex: THREE.CanvasTexture | null = null;
@@ -243,21 +252,36 @@ export class CourtStage3D {
     });
     this.courtKey = `${options.homeColor}|${options.awayColor}|${options.homeShort}|${options.arenaStyle}`;
 
+    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat!
+    const reflectorGeo = new THREE.PlaneGeometry(19, 18);
+    const reflector = new Reflector(reflectorGeo, {
+      clipBias: 0.003,
+      textureWidth: 512,
+      textureHeight: 512,
+      color: isGym ? 0x6f737c : 0x828894,
+    });
+    reflector.rotation.x = -Math.PI / 2;
+    reflector.position.set(0, -0.004, 7.5);
+    scene.add(reflector);
+    this.floorReflector = reflector;
+
     const courtGeo = new THREE.PlaneGeometry(19, 18);
     const courtMat = new THREE.MeshPhysicalMaterial({
       map,
       roughnessMap,
       bumpMap,
-      bumpScale: 0.004,
-      roughness: 0.52,
-      metalness: 0.02,
-      clearcoat: isGym ? 0.35 : 0.58,
-      clearcoatRoughness: isGym ? 0.32 : 0.22,
-      envMapIntensity: isGym ? 0.35 : 0.52,
+      bumpScale: 0.005,
+      roughness: isGym ? 0.42 : 0.34,
+      metalness: 0.03,
+      clearcoat: isGym ? 0.65 : 0.92,
+      clearcoatRoughness: isGym ? 0.22 : 0.12,
+      envMapIntensity: isGym ? 0.45 : 0.68,
+      transparent: true,
+      opacity: isGym ? 0.88 : 0.82,
     });
     const courtMesh = new THREE.Mesh(courtGeo, courtMat);
     courtMesh.rotation.x = -Math.PI / 2;
-    courtMesh.position.set(0, 0, 7.5);
+    courtMesh.position.set(0, 0.001, 7.5);
     courtMesh.receiveShadow = true;
     scene.add(courtMesh);
     this.courtMesh = courtMesh;
@@ -271,22 +295,27 @@ export class CourtStage3D {
     outerFloor.position.y = -0.02;
     scene.add(outerFloor);
 
-    // 4. Pro Hydraulic NBA/FIBA Basketball Hoop, Glass Backboard & Elastic 3D Net
-    this.buildHoopRig(scene, options.homeColor);
+    // 4. Pro Hydraulic NBA/FIBA Basketball Hoop, Stitched Vinyl Stanchion, Glass Backboard & Live 3D LED Shot Clock
+    this.buildHoopRig(scene, options.homeColor, options.homeShort);
 
-    // 5. Photorealistic Stadium Bowl, LED Ribbon Boards, Benches, Rafters & Floodlight Banks
+    // 5. Photorealistic Stadium Bowl, LED Ribbon Boards, Broadcast Cameras, Contoured Benches & Volumetric Spotlights
     this.buildArenaArchitecture(scene, options);
 
-    // 6. Spinning 3D Pebbled Leather Basketball + Contact Shadow + On-Fire Glow
+    // 6. Spinning 3D Pebbled Leather PBR Basketball + Contact Shadow + On-Fire Glow
     this.ballTexStandard = createBasketballTexture(false);
     this.ballTexMoney = createBasketballTexture(true);
-    const ballMat = new THREE.MeshStandardMaterial({
+    const ballBumpTex = createBasketballBumpTexture();
+    const ballMat = new THREE.MeshPhysicalMaterial({
       map: this.ballTexStandard,
-      roughness: 0.56,
-      metalness: 0.04,
-      envMapIntensity: 0.55,
+      bumpMap: ballBumpTex,
+      bumpScale: 0.011,
+      roughness: 0.48,
+      metalness: 0.03,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.65,
     });
-    const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.135, 28, 22), ballMat);
+    const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.135, 32, 24), ballMat);
     ballMesh.castShadow = true;
     scene.add(ballMesh);
     this.ballMesh = ballMesh;
@@ -396,51 +425,84 @@ export class CourtStage3D {
     this.cutArrowsGroup = cutGroup;
   }
 
-  private buildHoopRig(scene: THREE.Scene, homeColor: string): void {
+  private buildHoopRig(scene: THREE.Scene, homeColor: string, homeShort: string): void {
     const hoopGroup = new THREE.Group();
 
     const vinylPadMat = new THREE.MeshStandardMaterial({
       color: 0x11151e,
-      roughness: 0.58,
+      roughness: 0.48,
       metalness: 0.08,
     });
-    const teamPadMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(homeColor),
-      roughness: 0.52,
-      metalness: 0.08,
+    const stanchionPadTex = createStanchionPadTexture(homeColor, homeShort);
+    const teamPadMat = new THREE.MeshPhysicalMaterial({
+      map: stanchionPadTex,
+      roughness: 0.46,
+      metalness: 0.04,
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.45,
     });
     const steelMat = new THREE.MeshStandardMaterial({
-      color: 0x242a34,
-      roughness: 0.32,
-      metalness: 0.78,
+      color: 0x222833,
+      roughness: 0.28,
+      metalness: 0.82,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xd4dde8,
+      roughness: 0.16,
+      metalness: 0.94,
     });
 
-    // Heavy hydraulic base unit behind baseline (authentic Spalding/Mondo Arena Pro!)
-    const baseUnit = new THREE.Mesh(new THREE.BoxGeometry(0.96, 1.05, 1.65), vinylPadMat);
-    baseUnit.position.set(0, 0.525, -1.12);
+    // Heavy hydraulic base unit behind baseline with angled vinyl shroud & heavy rubber wheels
+    const baseUnit = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.92, 1.72), vinylPadMat);
+    baseUnit.position.set(0, 0.46, -1.16);
     baseUnit.castShadow = true;
     baseUnit.receiveShadow = true;
     hoopGroup.add(baseUnit);
 
-    // Padded front team-color stanchion bumper
-    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(0.74, 2.15, 0.44), teamPadMat);
-    frontBumper.position.set(0, 1.075, -0.35);
+    const baseTopCap = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.16, 1.56), steelMat);
+    baseTopCap.position.set(0, 0.96, -1.18);
+    hoopGroup.add(baseTopCap);
+
+    // Padded front team-color stanchion column + rounded side vinyl bolsters
+    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(0.68, 2.22, 0.42), teamPadMat);
+    frontBumper.position.set(0, 1.11, -0.36);
     frontBumper.castShadow = true;
+    frontBumper.receiveShadow = true;
     hoopGroup.add(frontBumper);
 
-    // Vertical hydraulic mast + angled steel gooseneck boom arm
+    for (const sx of [-0.34, 0.34]) {
+      const bolster = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 2.22, 12), teamPadMat);
+      bolster.position.set(sx, 1.11, -0.36);
+      bolster.castShadow = true;
+      hoopGroup.add(bolster);
+    }
+
+    // Vertical hydraulic mast + dual gleaming chrome piston cylinders + angled gooseneck boom arm
     const mast = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.25, 0.34), steelMat);
-    mast.position.set(0, 1.7, -0.58);
+    mast.position.set(0, 1.7, -0.62);
     mast.castShadow = true;
     hoopGroup.add(mast);
 
-    const boomArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 1.88), steelMat);
+    for (const px of [-0.22, 0.22]) {
+      const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.55, 10), chromeMat);
+      piston.position.set(px, 1.52, -0.94);
+      piston.rotation.x = -0.32;
+      hoopGroup.add(piston);
+    }
+
+    const boomArm = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 1.88), steelMat);
     boomArm.position.set(0, 3.38, 0.22);
     boomArm.rotation.x = 0.08;
     boomArm.castShadow = true;
     hoopGroup.add(boomArm);
 
-    const braceStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.65, 10), steelMat);
+    // Padded vinyl sleeve wrapped around the boom arm
+    const boomPad = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 1.12), vinylPadMat);
+    boomPad.position.set(0, 3.41, -0.02);
+    boomPad.rotation.x = 0.08;
+    hoopGroup.add(boomPad);
+
+    const braceStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 1.65, 10), chromeMat);
     braceStrut.position.set(0, 2.75, 0.16);
     braceStrut.rotation.x = 0.85;
     hoopGroup.add(braceStrut);
@@ -449,7 +511,7 @@ export class CourtStage3D {
     this.backboardTexNormal = createBackboardTexture(false);
     this.backboardTexBuzzer = createBackboardTexture(true);
 
-    const aluMat = new THREE.MeshStandardMaterial({ color: 0xbac3d1, roughness: 0.3, metalness: 0.82 });
+    const aluMat = new THREE.MeshStandardMaterial({ color: 0xc2cbd8, roughness: 0.26, metalness: 0.86 });
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.045, 0.055), aluMat);
     topBar.position.set(0, 3.9, 1.15);
     hoopGroup.add(topBar);
@@ -479,34 +541,37 @@ export class CourtStage3D {
     backboardGlass.position.set(0, 3.36, 1.16);
     hoopGroup.add(backboardGlass);
 
-    // Digital Red LED Shot-Clock Housing mounted on top of backboard
-    const scMount = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.25, 0.12), steelMat);
-    scMount.position.set(0, 4.02, 1.15);
+    // Live 3D Digital LED Shot-Clock Housing mounted on top of backboard (24 -> live countdown!)
+    const scMount = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.28, 10), steelMat);
+    scMount.position.set(0, 4.03, 1.15);
     hoopGroup.add(scMount);
 
-    const scBox = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.38, 0.24), vinylPadMat);
-    scBox.position.set(0, 4.26, 1.15);
+    const scBox = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.42, 0.24), vinylPadMat);
+    scBox.position.set(0, 4.30, 1.15);
     hoopGroup.add(scBox);
 
+    const sc = createShotClockCanvas();
+    this.shotClockCtx = sc.ctx;
+    this.shotClockTex = sc.texture;
     const scLed = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.6, 0.24),
-      new THREE.MeshBasicMaterial({ color: 0xff3b2f }),
+      new THREE.PlaneGeometry(0.68, 0.34),
+      new THREE.MeshBasicMaterial({ map: sc.texture }),
     );
-    scLed.position.set(0, 4.26, 1.275);
+    scLed.position.set(0, 4.30, 1.275);
     hoopGroup.add(scLed);
 
-    // Breakaway Orange Steel Rim + Mounting Plate
+    // Breakaway Orange Steel Rim + Mounting Plate + Gusset Brackets
     const rimPlate = new THREE.Mesh(
       new THREE.BoxGeometry(0.18, 0.12, 0.16),
-      new THREE.MeshStandardMaterial({ color: 0xd94816, roughness: 0.35, metalness: 0.6 }),
+      new THREE.MeshStandardMaterial({ color: 0xd94816, roughness: 0.32, metalness: 0.65 }),
     );
     rimPlate.position.set(0, HOOP_POS.z - 0.03, 1.26);
     hoopGroup.add(rimPlate);
 
     const rimMat = new THREE.MeshStandardMaterial({
-      color: 0xe64d14,
-      roughness: 0.28,
-      metalness: 0.65,
+      color: 0xec5014,
+      roughness: 0.24,
+      metalness: 0.68,
     });
     const rimMesh = new THREE.Mesh(new THREE.TorusGeometry(RIM_RADIUS, 0.022, 14, 36), rimMat);
     rimMesh.rotation.x = Math.PI / 2;
@@ -572,34 +637,131 @@ export class CourtStage3D {
     sideLedR.position.set(9.8, 0.4, 7.5);
     scene.add(sideLedR);
 
-    // 2. Courtside Realism Props: Scorer's Table + Team Benches + Baseline Photographers!
-    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x151922, roughness: 0.48, metalness: 0.55 });
-    const seatLeather = new THREE.MeshStandardMaterial({ color: 0x1b202b, roughness: 0.65 });
-    const homeBenchMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(options.homeColor), roughness: 0.58 });
-    const awayBenchMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(options.awayColor), roughness: 0.58 });
+    // 2. Courtside Realism Props: Broadcast TV Camera Tripods + Contoured Padded Team Benches + Coolers!
+    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x151922, roughness: 0.38, metalness: 0.72 });
+    const chromeMetal = new THREE.MeshStandardMaterial({ color: 0xbac4d4, roughness: 0.24, metalness: 0.88 });
+    const lensGlass = new THREE.MeshPhysicalMaterial({
+      color: 0x15355a,
+      roughness: 0.08,
+      metalness: 0.2,
+      clearcoat: 1.0,
+    });
+    const tallyRed = new THREE.MeshBasicMaterial({ color: 0xff2c22 });
+    const seatLeather = new THREE.MeshStandardMaterial({ color: 0x1b202b, roughness: 0.56 });
+    const towelWhite = new THREE.MeshStandardMaterial({ color: 0xf4f2ec, roughness: 0.92 });
+    const coolerOrange = new THREE.MeshStandardMaterial({ color: 0xe65b1c, roughness: 0.36 });
+    const homeBenchMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(options.homeColor), roughness: 0.52 });
+    const awayBenchMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(options.awayColor), roughness: 0.52 });
 
-    // Baseline photographers & courtside press boxes (left & right of the hoop stanchion)
-    for (const px of [-3.8, -2.5, 2.5, 3.8]) {
-      const stool = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.42, 0.45), seatLeather);
-      stool.position.set(px, 0.21, -1.15);
-      scene.add(stool);
-      const cameraBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.34), darkMetal);
-      cameraBody.position.set(px, 0.82, -1.02);
-      scene.add(cameraBody);
+    // Baseline TV Broadcast Cameras on 3-leg aluminum tripods (left & right of stanchion)
+    for (const px of [-4.2, -2.5, 2.5, 4.2]) {
+      const camGroup = new THREE.Group();
+      camGroup.position.set(px, 0, -1.18);
+      // Aim camera gently toward the paint/free-throw area
+      camGroup.rotation.y = Math.atan2(-px * 0.45, 5.5);
+
+      // 3-leg telescoping aluminum tripod
+      for (let leg = 0; leg < 3; leg++) {
+        const a = (leg / 3) * Math.PI * 2 + 0.5;
+        const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.96, 6), chromeMetal);
+        strut.position.set(Math.cos(a) * 0.16, 0.44, Math.sin(a) * 0.16);
+        strut.rotation.z = Math.cos(a) * 0.32;
+        strut.rotation.x = -Math.sin(a) * 0.32;
+        camGroup.add(strut);
+      }
+
+      // Fluid tripod head + broadcast camera body + matte box hood + reflective glass lens + ON-AIR tally LED
+      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.08, 10), darkMetal);
+      head.position.set(0, 0.90, 0);
+      camGroup.add(head);
+
+      const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.17, 0.34), darkMetal);
+      camBody.position.set(0, 1.02, -0.02);
+      camBody.castShadow = true;
+      camGroup.add(camBody);
+
+      const lensBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.048, 0.18, 12), darkMetal);
+      lensBarrel.rotation.x = Math.PI / 2;
+      lensBarrel.position.set(0, 1.02, 0.22);
+      camGroup.add(lensBarrel);
+
+      const lensFront = new THREE.Mesh(new THREE.CircleGeometry(0.05, 12), lensGlass);
+      lensFront.position.set(0, 1.02, 0.312);
+      camGroup.add(lensFront);
+
+      const tallyLed = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), tallyRed);
+      tallyLed.position.set(0, 1.12, 0.12);
+      camGroup.add(tallyLed);
+
+      // Low cushioned operator folding stool right behind tripod
+      const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.16, 0.05, 12), seatLeather);
+      stoolSeat.position.set(0, 0.42, -0.34);
+      camGroup.add(stoolSeat);
+      const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.42, 8), darkMetal);
+      stoolLeg.position.set(0, 0.21, -0.34);
+      camGroup.add(stoolLeg);
+
+      scene.add(camGroup);
     }
 
-    // Left & Right Sideline Team Benches (with sleek padded arena chairs)
-    for (let i = 0; i < 6; i++) {
-      const z = 2.6 + i * 1.1;
-      const chairL = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.85, 0.56), homeBenchMat);
-      chairL.position.set(-9.15, 0.425, z);
-      chairL.castShadow = true;
-      scene.add(chairL);
+    // Left & Right Sideline Contoured Team Benches + Folded White Towels + Hydration Coolers!
+    const buildArenaChair = (mat: THREE.Material, side: -1 | 1, z: number, withTowel: boolean) => {
+      const chair = new THREE.Group();
+      chair.position.set(side * 9.08, 0, z);
+      chair.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
 
-      const chairR = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.85, 0.56), awayBenchMat);
-      chairR.position.set(9.15, 0.425, z);
-      chairR.castShadow = true;
-      scene.add(chairR);
+      // Tubular metal frame legs
+      for (const lx of [-0.21, 0.21]) {
+        for (const lz of [-0.18, 0.18]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.44, 6), chromeMetal);
+          leg.position.set(lx, 0.22, lz);
+          chair.add(leg);
+        }
+      }
+      // Padded leather seat cushion
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.075, 0.44), seatLeather);
+      seat.position.set(0, 0.45, 0.02);
+      seat.castShadow = true;
+      chair.add(seat);
+
+      // Angled ergonomic team-color backrest
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.07), mat);
+      back.position.set(0, 0.72, -0.19);
+      back.rotation.x = -0.14;
+      back.castShadow = true;
+      chair.add(back);
+
+      if (withTowel) {
+        const towel = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 0.24), towelWhite);
+        towel.position.set(0.02, 0.505, 0.04);
+        towel.rotation.y = 0.18;
+        chair.add(towel);
+      }
+
+      scene.add(chair);
+    };
+
+    for (let i = 0; i < 6; i++) {
+      const z = 2.6 + i * 0.92;
+      buildArenaChair(homeBenchMat, -1, z, i % 2 === 0);
+      buildArenaChair(awayBenchMat, 1, z, i % 2 === 1);
+    }
+
+    // Courtside Hydration Cooler Jugs beside each team bench
+    for (const side of [-1, 1] as const) {
+      const coolerGroup = new THREE.Group();
+      coolerGroup.position.set(side * 9.05, 0, 1.55);
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.46, 0.48), darkMetal);
+      stand.position.y = 0.23;
+      coolerGroup.add(stand);
+      const jug = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.17, 0.44, 14), coolerOrange);
+      jug.position.y = 0.68;
+      jug.castShadow = true;
+      coolerGroup.add(jug);
+      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.06, 14), towelWhite);
+      lid.position.y = 0.92;
+      coolerGroup.add(lid);
+      scene.add(coolerGroup);
     }
 
     // 3. REAL PHOTOGRAPHIC SLOPED 3D STADIUM STANDS (Zero Lego capsules!!)
@@ -721,23 +883,50 @@ export class CourtStage3D {
       }
     }
 
-    // Subtle volumetric light cones in Pro/NBA Arenas
-    if (!isGym) {
-      const coneGeo = new THREE.ConeGeometry(2.9, 11.5, 16, 1, true);
-      const coneMat = new THREE.MeshBasicMaterial({
-        color: 0xfff2d6,
-        transparent: true,
-        opacity: isNba ? 0.048 : 0.028,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      for (const sx of [-5.8, -1.8, 1.8, 5.8]) {
-        const cone = new THREE.Mesh(coneGeo, coneMat);
-        cone.position.set(sx, 7.6, 2.2);
-        scene.add(cone);
-        this.spotCones.push(cone);
-      }
+    // Silky Fresnel-faded volumetric arena spotlight beams descending from overhead trusses
+    const coneGeo = new THREE.ConeGeometry(3.2, 11.2, 24, 1, true);
+    const beamIntensity = isGym ? 0.036 : isNba ? 0.072 : 0.052;
+    const coneMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(isGym ? 0xffe9c2 : 0xfff3db) },
+        uIntensity: { value: beamIntensity },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          float edgeFade = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.7);
+          float vertFade = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.62, vUv.y);
+          float alpha = edgeFade * vertFade * uIntensity;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+      transparent: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (const sx of [-5.2, -1.6, 1.6, 5.2]) {
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(sx, 7.1, 2.2);
+      cone.rotation.z = sx * -0.025;
+      scene.add(cone);
+      this.spotCones.push(cone);
     }
 
     // 6. Center-Hung Pro 3D Arena Jumbotron (Sleek Pro Frame + Suspension Cables)
@@ -892,6 +1081,14 @@ export class CourtStage3D {
 
     if (this.ledRibbonTex) {
       this.ledRibbonTex.offset.x = (this.ledRibbonTex.offset.x + dt * 0.065) % 1;
+    }
+
+    // 1b. Live 3D Digital LED Shot Clock mounted above backboard (24 -> tenths below 5s!)
+    const scVal = Math.max(0, state.shotClock);
+    const scLabel = scVal < 5 ? scVal.toFixed(1) : String(Math.ceil(scVal)).padStart(2, '0');
+    if (this.shotClockCtx && this.shotClockTex && scLabel !== this.lastShotClockText) {
+      this.lastShotClockText = scLabel;
+      updateShotClockCanvas(this.shotClockCtx, this.shotClockTex, scVal);
     }
 
     // 2. Backboard buzzer red LED border
@@ -1389,6 +1586,8 @@ export class CourtStage3D {
     this.ballTexMoney?.dispose();
     this.backboardTexNormal?.dispose();
     this.backboardTexBuzzer?.dispose();
+    this.shotClockTex?.dispose();
+    this.floorReflector?.dispose();
     this.jumbotronTex?.dispose();
     this.ledRibbonTex?.dispose();
     this.cutDotGeo?.dispose();
