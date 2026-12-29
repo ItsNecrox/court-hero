@@ -1531,7 +1531,7 @@ export function renderMatchView(
     if (floatBottom) {
       const hideBanner = dragging && !playResolved;
       floatBottom.style.opacity = hideBanner ? '0' : '1';
-      floatBottom.style.transform = hideBanner ? 'translateY(14px)' : 'translateY(0)';
+      floatBottom.style.transform = hideBanner ? 'translate(-50%, 14px)' : 'translate(-50%, 0)';
     }
 
     if (dragging && !playResolved && lastPointerScreen) {
