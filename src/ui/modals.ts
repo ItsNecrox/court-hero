@@ -2,6 +2,20 @@ import type { CareerEvent, CareerState, TransferOffer } from '../types/game.ts';
 import { getActiveLeague, getLeagueById, getLeagueFlagAndRegion, getTeamInCareer } from '../data/leagues.ts';
 import { audio } from '../engine/audio.ts';
 import { negotiateOffer } from '../sim/career.ts';
+import {
+  getDifficultyModifiers,
+  loadGameSettings,
+  saveGameSettings,
+  type DifficultyMode,
+  type GraphicsQuality,
+} from '../sim/settings.ts';
+import {
+  exportCareerJson,
+  getActiveSlotIndex,
+  importCareerJson,
+  listCareerSlots,
+  type CareerSlotIndex,
+} from '../sim/storage.ts';
 
 function getDialogParts() {
   const dialog = document.getElementById('career-dialog') as HTMLDialogElement;
@@ -287,5 +301,205 @@ export function openPressConferenceModal(
   body.appendChild(list);
   footer.innerHTML = '';
   dialog.setAttribute('closedby', 'none');
+  dialog.showModal();
+}
+
+export function openSettingsAndSlotsModal(
+  career: CareerState,
+  handlers: {
+    onSwitchSlot: (slot: CareerSlotIndex) => void;
+    onImportCareer: (imported: CareerState) => void;
+  },
+): void {
+  const { dialog, kicker, title, body, footer } = getDialogParts();
+  const s = loadGameSettings();
+  const slots = listCareerSlots();
+  const activeSlot = getActiveSlotIndex();
+
+  kicker.textContent = '⚙️ AJUSTES DEL JUEGO Y RANURAS DE CARRERA';
+  title.textContent = 'Dificultad, Gráficos 3D, Audio y Guardado';
+
+  const diffOptions: DifficultyMode[] = ['arcade', 'pro', 'hall_of_fame'];
+  const gfxOptions: Array<{ key: GraphicsQuality; label: string }> = [
+    { key: 'high', label: 'Alta (Reflejos + Sombras 2K)' },
+    { key: 'medium', label: 'Media (Equilibrada)' },
+    { key: 'performance', label: 'Fluida (60 FPS Portátil/Móvil)' },
+  ];
+
+  body.innerHTML = `
+    <div style="display:grid;gap:1rem;">
+      <section style="display:grid;gap:0.45rem;">
+        <strong style="font-size:0.86rem;color:var(--accent-gold);text-transform:uppercase;">Modo de Dificultad y Medidor de Tiro</strong>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.45rem;">
+          ${diffOptions
+            .map((mode) => {
+              const meta = getDifficultyModifiers(mode);
+              return `
+                <button type="button" class="btn ${s.difficultyMode === mode ? 'btn-primary' : 'btn-ghost'} set-diff-btn" data-mode="${mode}" style="text-align:left;padding:0.55rem 0.7rem;display:grid;gap:0.18rem;">
+                  <strong style="font-size:0.84rem;">${meta.label}</strong>
+                  <span style="font-size:0.72rem;opacity:0.82;font-weight:400;">${meta.desc}</span>
+                </button>`;
+            })
+            .join('')}
+        </div>
+      </section>
+
+      <section style="display:grid;gap:0.45rem;">
+        <strong style="font-size:0.86rem;color:var(--accent-gold);text-transform:uppercase;">Calidad Gráfica 3D</strong>
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+          ${gfxOptions
+            .map(
+              (g) => `
+                <button type="button" class="btn ${s.graphicsQuality === g.key ? 'btn-primary' : 'btn-ghost'} set-gfx-btn" data-gfx="${g.key}" style="font-size:0.8rem;">
+                  ${g.label}
+                </button>`,
+            )
+            .join('')}
+        </div>
+      </section>
+
+      <section style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.7rem;background:var(--bg-arena);padding:0.75rem;border-radius:8px;border:1px solid var(--border-subtle);">
+        <label style="display:grid;gap:0.25rem;font-size:0.8rem;">
+          <span>🔊 Efectos (SFX): <strong id="sfx-val">${Math.round(s.sfxVolume * 100)}%</strong></span>
+          <input type="range" id="set-sfx-range" min="0" max="100" value="${Math.round(s.sfxVolume * 100)}" />
+        </label>
+        <label style="display:grid;gap:0.25rem;font-size:0.8rem;">
+          <span>🏟️ Ambiente Pabellón: <strong id="amb-val">${Math.round(s.ambientVolume * 100)}%</strong></span>
+          <input type="range" id="set-amb-range" min="0" max="100" value="${Math.round(s.ambientVolume * 100)}" />
+        </label>
+        <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" id="set-meter-chk" ${s.showShotMeter ? 'checked' : ''} />
+          <span>Mostrar arco de timing verde</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" id="set-haptic-chk" ${s.hapticsEnabled ? 'checked' : ''} />
+          <span>Vibración háptica en móvil</span>
+        </label>
+      </section>
+
+      <section style="display:grid;gap:0.5rem;">
+        <strong style="font-size:0.86rem;color:var(--accent-gold);text-transform:uppercase;">💾 Ranuras de Carrera (3 Slots) y Copia JSON</strong>
+        <div style="display:grid;gap:0.45rem;">
+          ${slots
+            .map((sl) => {
+              const isAct = sl.slot === activeSlot;
+              return `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;padding:0.55rem 0.75rem;background:var(--bg-arena);border-radius:8px;border:1px solid ${isAct ? 'var(--accent-gold)' : 'var(--border-subtle)'};">
+                  <div style="font-size:0.82rem;">
+                    <strong>Ranura ${sl.slot + 1}${isAct ? ' (ACTIVA)' : ''}</strong> ·
+                    ${
+                      sl.empty
+                        ? '<span style="color:var(--ink-secondary);">Vacía — lista para nueva carrera</span>'
+                        : `<span>${sl.playerName} (${sl.position} · ${sl.ovr} OVR) · ${sl.teamName} · ${sl.leagueName} T${sl.season}</span>`
+                    }
+                  </div>
+                  ${
+                    isAct
+                      ? '<span style="font-size:0.75rem;color:var(--accent-gold);font-weight:700;">En uso</span>'
+                      : `<button type="button" class="btn btn-secondary switch-slot-btn" data-slot="${sl.slot}" style="padding:0.35rem 0.7rem;font-size:0.78rem;">${sl.empty ? 'Crear Aquí' : 'Cargar'}</button>`
+                  }
+                </div>`;
+            })
+            .join('')}
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.2rem;">
+          <button type="button" id="export-json-btn" class="btn btn-ghost" style="font-size:0.8rem;">⬇️ Exportar Carrera (.json)</button>
+          <label class="btn btn-ghost" style="font-size:0.8rem;cursor:pointer;display:inline-flex;align-items:center;">
+            ⬆️ Importar Carrera (.json)
+            <input type="file" id="import-json-input" accept="application/json,.json" style="display:none;" />
+          </label>
+        </div>
+      </section>
+    </div>
+  `;
+
+  body.querySelectorAll<HTMLButtonElement>('.set-diff-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.uiClick();
+      saveGameSettings({ difficultyMode: btn.dataset.mode as DifficultyMode });
+      showToast(`Dificultad cambiada a ${getDifficultyModifiers(btn.dataset.mode as DifficultyMode).label}`);
+      openSettingsAndSlotsModal(career, handlers);
+    });
+  });
+
+  body.querySelectorAll<HTMLButtonElement>('.set-gfx-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.uiClick();
+      saveGameSettings({ graphicsQuality: btn.dataset.gfx as GraphicsQuality });
+      showToast(`Calidad gráfica 3D: ${btn.textContent?.trim()}`);
+      openSettingsAndSlotsModal(career, handlers);
+    });
+  });
+
+  const sfxRange = body.querySelector('#set-sfx-range') as HTMLInputElement;
+  const sfxVal = body.querySelector('#sfx-val') as HTMLElement;
+  sfxRange?.addEventListener('input', () => {
+    const v = Number(sfxRange.value) / 100;
+    sfxVal.textContent = `${sfxRange.value}%`;
+    saveGameSettings({ sfxVolume: v });
+    audio.syncVolumes();
+  });
+
+  const ambRange = body.querySelector('#set-amb-range') as HTMLInputElement;
+  const ambVal = body.querySelector('#amb-val') as HTMLElement;
+  ambRange?.addEventListener('input', () => {
+    const v = Number(ambRange.value) / 100;
+    ambVal.textContent = `${ambRange.value}%`;
+    saveGameSettings({ ambientVolume: v });
+    audio.syncVolumes();
+  });
+
+  (body.querySelector('#set-meter-chk') as HTMLInputElement)?.addEventListener('change', (e) => {
+    saveGameSettings({ showShotMeter: (e.target as HTMLInputElement).checked });
+  });
+  (body.querySelector('#set-haptic-chk') as HTMLInputElement)?.addEventListener('change', (e) => {
+    saveGameSettings({ hapticsEnabled: (e.target as HTMLInputElement).checked });
+  });
+
+  body.querySelectorAll<HTMLButtonElement>('.switch-slot-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.uiClick();
+      const slot = Number(btn.dataset.slot) as CareerSlotIndex;
+      dialog.close();
+      handlers.onSwitchSlot(slot);
+    });
+  });
+
+  body.querySelector('#export-json-btn')?.addEventListener('click', () => {
+    audio.uiClick();
+    const json = exportCareerJson(career);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `court-hero-${career.player.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-t${career.season}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Copia de seguridad descargada (.json).');
+  });
+
+  (body.querySelector('#import-json-input') as HTMLInputElement)?.addEventListener('change', (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = importCareerJson(String(reader.result ?? ''));
+      if (res.ok && res.career) {
+        dialog.close();
+        handlers.onImportCareer(res.career);
+      } else {
+        showToast(res.error ?? 'Error al importar carrera.');
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  footer.innerHTML = `<button type="button" id="close-settings-btn" class="btn btn-primary">Guardar y Cerrar</button>`;
+  footer.querySelector('#close-settings-btn')?.addEventListener('click', () => {
+    audio.uiClick();
+    dialog.close();
+  });
+
+  dialog.setAttribute('closedby', 'any');
   dialog.showModal();
 }

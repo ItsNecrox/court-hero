@@ -34,7 +34,7 @@ import {
   type BallState,
 } from '../engine/physics.ts';
 import type { AimPreview, FloatingCallout } from '../engine/renderer.ts';
-import { CourtStage3D } from '../engine/scene3d.ts';
+import { CourtStage3D, type CameraMode3D } from '../engine/scene3d.ts';
 import { createPlayScenario } from '../engine/plays.ts';
 import { createLiveMatch, recordPlayOutcome, type LiveMatchState } from '../sim/match.ts';
 import { COUNTRIES, WORLD_LEAGUES, getActiveLeague, getCountryById, getTeamInCareer } from '../data/leagues.ts';
@@ -42,6 +42,7 @@ import { BADGE_DEFS } from '../data/realism.ts';
 import { COACH_PLAYBOOK_OPTIONS } from '../data/v5Data.ts';
 import { applyMatchResult, resolveSpecialEvent } from '../sim/career.ts';
 import { isDerbyMatchup, resolveArenaStyle } from '../sim/v5Systems.ts';
+import { getDifficultyModifiers, loadGameSettings, triggerHaptic } from '../sim/settings.ts';
 
 export function renderMatchView(
   root: HTMLElement,
@@ -240,6 +241,11 @@ export function renderMatchView(
         </div>
       </aside>
 
+      <!-- Interactive Putback Dunk / Offensive Rebound Prompt -->
+      <button type="button" id="putback-rebound-btn" class="hud-pill-btn gold" style="display:none;position:absolute;left:50%;bottom:6.4rem;transform:translateX(-50%);z-index:26;padding:0.65rem 1.3rem;font-size:0.95rem;font-weight:800;letter-spacing:0.04em;box-shadow:0 10px 30px rgba(255,106,26,0.55);border:2px solid #fbbf24;background:rgba(20,16,10,0.92);color:#fef08a;">
+        🔥 ¡REBOTE OFENSIVO! TOCA O PULSA [ESPACIO] PARA PALMEAR
+      </button>
+
       <!-- Bottom Floating Score! Hero Play Prompt -->
       <div class="match-float-bottom" id="match-float-bottom" style="transition: opacity 0.2s ease, transform 0.2s ease;">
         <div class="play-banner-glass">
@@ -256,8 +262,12 @@ export function renderMatchView(
     </main>
   `;
 
+  const gameSettings = loadGameSettings();
+  const diffMod = getDifficultyModifiers(gameSettings.difficultyMode);
+
   const canvasWrap = root.querySelector('#court-canvas-wrap') as HTMLElement;
   const floatBottom = root.querySelector('#match-float-bottom') as HTMLElement;
+  const putbackBtn = root.querySelector('#putback-rebound-btn') as HTMLButtonElement;
   const stage = new CourtStage3D(canvasWrap, {
     homeColor: homeTeam.primaryColor,
     awayColor: awayTeam.primaryColor,
@@ -265,6 +275,7 @@ export function renderMatchView(
     arenaStyle,
     isDerby,
     cameraMode: 'score_hero',
+    graphicsQuality: gameSettings.graphicsQuality,
   });
   const canvas = stage.getInputCanvas();
   const hudHomeScore = root.querySelector('#hud-home-score') as HTMLElement;
@@ -299,16 +310,25 @@ export function renderMatchView(
     statsDrawer.style.display = 'none';
   });
 
+  const camOrder: CameraMode3D[] = ['score_hero', 'courtside', 'broadcast'];
+  const camLabels: Record<CameraMode3D, string> = {
+    score_hero: 'Cámara: Score! Hero',
+    courtside: 'Cámara: Pie de Pista',
+    broadcast: 'Cámara: TV',
+    preview: 'Cámara: Vista',
+  };
   cameraModeBtn.addEventListener('click', () => {
     audio.uiClick();
-    const next = stage.getCameraMode() === 'score_hero' ? 'broadcast' : 'score_hero';
+    const curIdx = camOrder.indexOf(stage.getCameraMode());
+    const next = camOrder[(curIdx + 1) % camOrder.length];
     stage.setCameraMode(next);
-    cameraModeBtn.textContent = next === 'score_hero' ? 'Cámara: Score! Hero' : 'Cámara: TV';
+    cameraModeBtn.textContent = camLabels[next];
   });
 
   muteBtn.addEventListener('click', () => {
     const muted = audio.toggleMute();
     muteBtn.textContent = muted ? 'Audio: OFF' : 'Audio: ON';
+    if (!muted) audio.startArenaAmbience(crowdExcitement);
   });
 
   // ====== Play Simulation Runtime State ======
@@ -332,6 +352,7 @@ export function renderMatchView(
   let lastShotContest = 99;
   let lastShotWasThree = false;
   let lastShotWasFreeThrow = false;
+  let lastShotWasGreen = false;
   let dribblesUsed = 0;
   let driveQueue: Vec2[] = [];
   let driveTarget: Vec2 | null = null;
@@ -341,8 +362,14 @@ export function renderMatchView(
   let dribbleBounceTimer = 0;
   let defDragStart: Vec2 | null = null;
   let defManualOffsetX = 0;
+  let reboundWindowTimer = 0;
+  let reboundWindowDone = false;
+  let doubleTeamNotified = false;
+  let screenHitCooldown = 0;
+  let squeakCooldown = 0;
   const keysDown = new Set<string>();
-  let dunkState: { actorId: string; startPos: Vec2; progress: number; isAlleyOop: boolean } | null = null;
+  let dunkState: { actorId: string; startPos: Vec2; progress: number; isAlleyOop: boolean; isPutback?: boolean } | null =
+    null;
   let pumpFakeUsedThisPlay = false;
   let pumpFakeBonusActive = false;
   let coachTimeoutUsed = false;
@@ -356,9 +383,10 @@ export function renderMatchView(
     0.72 +
       (career.player.skills.defense - 55) * 0.0028 +
       (hasBadge('lockdown_wall') ? 0.06 : 0) -
-      (league.difficultyScale - 0.9) * 0.08,
-    0.66,
-    0.88,
+      (league.difficultyScale - 0.9) * 0.08 +
+      (diffMod.sweetWindowScale - 1) * 0.09,
+    0.64,
+    0.90,
   );
 
   const camera: Camera25D = {
@@ -498,8 +526,49 @@ export function renderMatchView(
     });
   }
 
+  function triggerPutbackAttempt(): void {
+    if (playResolved || reboundWindowTimer <= 0 || dunkState) return;
+    const hero = activePlay.actors.find((a) => a.isHero);
+    if (!hero) return;
+    reboundWindowTimer = 0;
+    reboundWindowDone = true;
+    putbackBtn.style.display = 'none';
+    audio.unlock();
+    triggerHaptic([30, 20, 45]);
+    lastShooterId = hero.id;
+    hero.hasBall = true;
+    ball.mode = 'dunk';
+    ball.holderId = hero.id;
+    ball.missed = false;
+    dunkState = {
+      actorId: hero.id,
+      startPos: { x: lerp(hero.pos.x, HOOP_POS.x, 0.55), y: lerp(hero.pos.y, HOOP_POS.y + 1.1, 0.55) },
+      progress: 0.22,
+      isAlleyOop: false,
+      isPutback: true,
+    };
+  }
+  putbackBtn.addEventListener('click', triggerPutbackAttempt);
+
   function loadPlay(index: number): void {
     activePlay = clonePlay(match.plays[index]);
+    // Apply custom 3D Sneakers, Shooting Sleeve & Headband from Locker / Signature Shoe!
+    const heroActor = activePlay.actors.find((a) => a.isHero);
+    if (heroActor) {
+      if (career.signatureShoe) {
+        heroActor.shoePrimary = career.signatureShoe.primaryColor;
+        heroActor.shoeAccent = career.signatureShoe.accentColor;
+      } else if (career.visualGear) {
+        heroActor.shoePrimary = career.visualGear.shoePrimary;
+        heroActor.shoeAccent = career.visualGear.shoeAccent;
+      }
+      if (career.visualGear) {
+        heroActor.sleeveColor = career.visualGear.sleeveColor;
+        if (career.visualGear.headbandColor !== undefined) {
+          heroActor.headbandColor = career.visualGear.headbandColor;
+        }
+      }
+    }
     ball = initBallForPlay(activePlay);
     aim = null;
     callout = null;
@@ -516,6 +585,7 @@ export function renderMatchView(
     lastShooterId = 'hero';
     lastShotWasThree = false;
     lastShotWasFreeThrow = activePlay.kind === 'free_throw';
+    lastShotWasGreen = false;
     dribblesUsed = 0;
     driveQueue = [];
     driveTarget = null;
@@ -525,6 +595,10 @@ export function renderMatchView(
     dribbleBounceTimer = 0;
     defDragStart = null;
     defManualOffsetX = 0;
+    reboundWindowTimer = 0;
+    reboundWindowDone = false;
+    doubleTeamNotified = false;
+    screenHitCooldown = 0;
     dunkState = null;
     pumpFakeUsedThisPlay = false;
     pumpFakeBonusActive = false;
@@ -535,6 +609,11 @@ export function renderMatchView(
     strokeFloorPoints = [];
     rewindBtn.style.display = 'none';
     playbookDrawer.style.display = 'none';
+    putbackBtn.style.display = 'none';
+    stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'normal');
+    if (activePlay.kind === 'defense_stop') {
+      audio.organDefense();
+    }
     updateHud();
   }
 
@@ -545,7 +624,7 @@ export function renderMatchView(
     hudFouls.textContent = `${match.box.fouls}/${league.foulLimit}`;
     hudFouls.style.color = match.box.fouls >= league.foulLimit - 1 ? 'var(--accent-danger)' : 'var(--ink-primary)';
     hudRewinds.textContent = `↺ ${match.rewindsLeft}`;
-    hudQuarter.textContent = `Q${activePlay.quarter}`;
+    hudQuarter.textContent = activePlay.quarter > 4 ? `OT${activePlay.quarter - 4}` : `Q${activePlay.quarter}`;
     hudShotClock.textContent = `${Math.max(0, Math.ceil(shotClock))}s`;
     const heroHasBall = activePlay.actors.some((a) => a.isHero && a.hasBall) && ball.mode === 'held';
     pumpFakeBtn.disabled =
@@ -832,13 +911,13 @@ export function renderMatchView(
           : career.player.skills.finishing
         : holder.skillRating;
       const sweetWidth = clamp(
-        0.18 + (shooterSkill - 60) * 0.0028 + bonusBoost * 0.45 - contestPenalty * 0.32,
-        0.12,
-        0.34,
+        (0.18 + (shooterSkill - 60) * 0.0028 + bonusBoost * 0.45 - contestPenalty * 0.32) * diffMod.sweetWindowScale,
+        0.09,
+        0.42,
       );
       const sweetCenter = 0.72;
-      const timingSweetStart = clamp(sweetCenter - sweetWidth * 0.5, 0.46, 0.76);
-      const timingSweetEnd = clamp(sweetCenter + sweetWidth * 0.5, 0.64, 0.94);
+      const timingSweetStart = clamp(sweetCenter - sweetWidth * 0.5, 0.42, 0.78);
+      const timingSweetEnd = clamp(sweetCenter + sweetWidth * 0.5, 0.62, 0.96);
       const timingPhase = getShotTimingPhase();
       const inGreen = timingPhase >= timingSweetStart && timingPhase <= timingSweetEnd;
 
@@ -889,9 +968,10 @@ export function renderMatchView(
               ? 'SEMI-ABIERTO'
               : 'LIBRE';
 
-      const subLabel = inGreen
-        ? `${shotChancePct}% ACIERTO · ${defStatus} · ¡SUELTA YA!`
-        : `${shotChancePct}% ACIERTO · ${defStatus}`;
+      const subLabel =
+        gameSettings.showShotMeter && inGreen
+          ? `${shotChancePct}% ACIERTO · ${defStatus} · ¡SUELTA YA!`
+          : `${shotChancePct}% ACIERTO · ${defStatus}`;
 
       return {
         kind: 'shot',
@@ -903,9 +983,9 @@ export function renderMatchView(
         isFadeaway,
         isHighArc,
         shotChancePct,
-        timingPhase,
-        timingSweetStart,
-        timingSweetEnd,
+        timingPhase: gameSettings.showShotMeter ? timingPhase : undefined,
+        timingSweetStart: gameSettings.showShotMeter ? timingSweetStart : undefined,
+        timingSweetEnd: gameSettings.showShotMeter ? timingSweetEnd : undefined,
         quality,
         label: shotLabel,
         subLabel,
@@ -1017,6 +1097,9 @@ export function renderMatchView(
         const pushDir = selected.targetPos.x >= holder.pos.x ? -1 : 1;
         closestDef.pos.x = clamp(closestDef.pos.x + pushDir * 0.65, -COURT_HALF_WIDTH + 0.6, COURT_HALF_WIDTH - 0.6);
         ankleBreakerBonus = true;
+        stage.triggerJuice('crossover', { x: holder.pos.x, y: holder.pos.y, z: 0.1 });
+        audio.crowdOoooh();
+        triggerHaptic(24);
         triggerCallout(
           selected.isStepBack ? '¡STEP-BACK LETAL!' : '¡ROMPETOBILLOS!',
           'El defensor pierde el equilibrio · +18% precisión en tu tiro',
@@ -1260,12 +1343,22 @@ export function renderMatchView(
             : nearestDef < 2.0
               ? 0.09
               : 0.015;
+      const chemBoost = !holder.isHero && lastPasserWasHero ? clamp(1.12 - career.player.relationships.teammates * 0.0024, 0.84, 1.12) : 1.0;
       const skillVariance = clamp(
-        (96 - shooterSkill) * 0.0040 * league.difficultyScale * attitudePrecision * moraleFactor * badgePrecision,
-        0.02,
-        0.24,
+        (96 - shooterSkill) *
+          0.0040 *
+          league.difficultyScale *
+          diffMod.spreadScale *
+          attitudePrecision *
+          moraleFactor *
+          badgePrecision *
+          chemBoost,
+        0.018,
+        0.28,
       );
-      const timingSpread = inGreenRelease ? 0.26 : clamp(0.75 + timingError * 1.45, 0.72, 1.45);
+      const timingSpread = inGreenRelease
+        ? 0.24
+        : clamp((0.75 + timingError * 1.45) * diffMod.greenOrMissPenalty, 0.72, 1.95);
       const totalSpread = (skillVariance + contestNoise + fatigueFactor) * timingSpread;
 
       const jitterX = (Math.random() * 2 - 1) * totalSpread;
@@ -1291,9 +1384,15 @@ export function renderMatchView(
       holder.poseTimer = 0.72;
       holder.vz = lastShotWasFreeThrow ? 0.85 : 3.05;
       ankleBreakerBonus = false;
+      lastShotWasGreen = inGreenRelease;
 
       if (inGreenRelease) {
+        audio.greenRelease();
+        triggerHaptic(18);
+        stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'green');
         triggerCallout('¡RELEASE VERDE!', 'Timing perfecto · Máxima precisión', '#27c96d');
+      } else {
+        stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'normal');
       }
 
       ball.mode = 'shot';
@@ -1419,7 +1518,12 @@ export function renderMatchView(
   const onPointerDown = (e: PointerEvent) => {
     if (e.button === 2) return; // handled by contextmenu Pump Fake
     audio.unlock();
+    audio.startArenaAmbience(crowdExcitement);
     if (playResolved) return;
+    if (reboundWindowTimer > 0) {
+      triggerPutbackAttempt();
+      return;
+    }
     const pt = getCanvasCoords(e);
     if (activePlay.kind === 'defense_stop') {
       defDragStart = pt;
@@ -1492,7 +1596,10 @@ export function renderMatchView(
 
   const onKeyDown = (e: KeyboardEvent) => {
     keysDown.add(e.code);
-    if (e.code === 'Space' && activePlay.kind === 'defense_stop' && !playResolved) {
+    if (e.code === 'Space' && reboundWindowTimer > 0 && !playResolved) {
+      e.preventDefault();
+      triggerPutbackAttempt();
+    } else if (e.code === 'Space' && activePlay.kind === 'defense_stop' && !playResolved) {
       e.preventDefault();
       handleDefenseAttempt('block');
     } else if (e.code === 'KeyF' && !playResolved) {
@@ -1714,6 +1821,7 @@ export function renderMatchView(
       };
       if (p >= 1) {
         const wasOop = dunkState.isAlleyOop;
+        const wasPutback = Boolean(dunkState.isPutback);
         dunkState = null;
         dunker.hasBall = false;
         hitStopTimer = 0.085;
@@ -1727,6 +1835,10 @@ export function renderMatchView(
         ball.rimRattle = 1.0;
         audio.dunkBoom();
         audio.crowdCheer(1.0);
+        audio.organFanfare();
+        triggerHaptic([35, 25, 45]);
+        stage.triggerJuice('dunk', { x: HOOP_POS.x, y: HOOP_POS.y, z: HOOP_POS.z });
+        if (activePlay.isClutch || isDerby) stage.triggerJuice('confetti');
 
         const heroScored = dunker.isHero;
         const heroAssisted = !dunker.isHero && lastPasserWasHero;
@@ -1736,12 +1848,20 @@ export function renderMatchView(
 
         const pts = andOne ? 3 : 2;
         triggerCallout(
-          andOne ? '¡2+1 · MATE Y FALTA!' : wasOop ? '¡ALLEY-OOP BRUTAL!' : '¡MATE EN LA CARA!',
-          andOne
-            ? '+3 PTS (Mate + adicional) · ¡El árbitro pita falta!'
-            : heroAssisted
-              ? `Asistencia mágica de ${career.player.name}`
-              : '+2 PTS · ¡El pabellón se viene abajo!',
+          wasPutback
+            ? '¡PUTBACK DUNK · PALMEO!'
+            : andOne
+              ? '¡2+1 · MATE Y FALTA!'
+              : wasOop
+                ? '¡ALLEY-OOP BRUTAL!'
+                : '¡MATE EN LA CARA!',
+          wasPutback
+            ? '+2 PTS + Rebote ofensivo · ¡Segunda oportunidad!'
+            : andOne
+              ? '+3 PTS (Mate + adicional) · ¡El árbitro pita falta!'
+              : heroAssisted
+                ? `Asistencia mágica de ${career.player.name}`
+                : '+2 PTS · ¡El pabellón se viene abajo!',
           '#ff6a1a',
         );
         const outcome: PlayOutcome = {
@@ -1751,7 +1871,7 @@ export function renderMatchView(
           heroAssisted,
           heroSteal: false,
           heroBlock: false,
-          heroRebound: false,
+          heroRebound: wasPutback,
           turnover: false,
           andOne,
           swish: false,
@@ -1761,12 +1881,14 @@ export function renderMatchView(
           shotPoint: heroScored
             ? { x: HOOP_POS.x, y: HOOP_POS.y + 0.5, made: true, isThree: false, swish: false }
             : undefined,
-          summary: andOne
-            ? `¡2+1 ESPECTACULAR! ${dunker.name} machaca con falta y suma el tiro libre adicional.`
-            : wasOop
-              ? `¡Alley-Oop espectacular culminado por ${dunker.name}!`
-              : `¡Mate atronador de ${dunker.name} atacando el aro!`,
-          ratingDelta: andOne ? 1.2 : wasOop ? 1.1 : 0.95,
+          summary: wasPutback
+            ? `¡PUTBACK DUNK! ${dunker.name} caza el rebote ofensivo en el aire y la hunde para 2 puntos.`
+            : andOne
+              ? `¡2+1 ESPECTACULAR! ${dunker.name} machaca con falta y suma el tiro libre adicional.`
+              : wasOop
+                ? `¡Alley-Oop espectacular culminado por ${dunker.name}!`
+                : `¡Mate atronador de ${dunker.name} atacando el aro!`,
+          ratingDelta: wasPutback ? 1.25 : andOne ? 1.2 : wasOop ? 1.1 : 0.95,
           bonusAchieved: false,
         };
         outcome.bonusAchieved = evaluateBonus(outcome);
@@ -1776,6 +1898,8 @@ export function renderMatchView(
     }
 
     const holder = activePlay.actors.find((a) => a.id === ball.holderId) ?? null;
+    if (screenHitCooldown > 0) screenHitCooldown = Math.max(0, screenHitCooldown - dt);
+    if (squeakCooldown > 0) squeakCooldown = Math.max(0, squeakCooldown - realDt);
 
     // Snapshot previous positions to compute authentic court velocities for Rocketbox running/stride animations
     const prevPositions = new Map<string, Vec2>();
@@ -1818,6 +1942,27 @@ export function renderMatchView(
       }
     }
 
+    // Adaptive Double-Team AI: when hero is ON FIRE (2+ streak) or Hall of Fame clutch, 2nd defender traps!
+    const shouldDoubleTeam =
+      Boolean(holder?.isHero) &&
+      activePlay.kind !== 'free_throw' &&
+      (match.onFireStreak >= 2 || (gameSettings.difficultyMode === 'hall_of_fame' && activePlay.isClutch));
+    const sortedDefsByHolder =
+      shouldDoubleTeam && holder
+        ? activePlay.actors
+            .filter((a) => a.team === 'defense' && !(a.pose === 'screen' && a.poseTimer > 0))
+            .sort((a, b) => dist2D(a.pos, holder.pos) - dist2D(b.pos, holder.pos))
+        : [];
+    const trapperId = sortedDefsByHolder.length >= 2 ? sortedDefsByHolder[1].id : null;
+    if (trapperId && !doubleTeamNotified && playElapsed > 0.35) {
+      doubleTeamNotified = true;
+      triggerCallout('¡DOBLE MARCAJE 2x1!', 'Al estar ON FIRE te mandan ayuda · Dobla al libre', '#f59e0b');
+    }
+
+    const activeScreeners = activePlay.actors.filter(
+      (a) => a.team === 'offense' && a.isScreener && playElapsed < a.cutDelay + 0.35,
+    );
+
     for (const actor of activePlay.actors) {
       if (actor.poseTimer > 0) actor.poseTimer = Math.max(0, actor.poseTimer - dt);
 
@@ -1834,37 +1979,69 @@ export function renderMatchView(
             actor.pose = 'idle';
             actor.facing = HOOP_POS.x >= actor.pos.x ? 1 : -1;
           }
+        } else if (actor.isScreener) {
+          actor.pose = 'screen';
         }
       } else if (actor.team === 'defense' && activePlay.kind !== 'free_throw') {
-        // Respect ankle-breaker stumble so crossed-up defenders stay stunned for ~0.85s
+        // Respect ankle-breaker / physical screen stun so screened defenders pause cleanly
         if (actor.pose === 'screen' && actor.poseTimer > 0) {
           continue;
         }
-        const target = holder && dist2D(actor.pos, holder.pos) < 3.4 ? holder.pos : actor.targetPos;
+        const isTrapping = trapperId === actor.id && holder;
+        const target =
+          isTrapping && holder
+            ? { x: holder.pos.x + (actor.pos.x >= holder.pos.x ? 0.85 : -0.85), y: holder.pos.y - 0.55 }
+            : holder && dist2D(actor.pos, holder.pos) < 3.4
+              ? holder.pos
+              : actor.targetPos;
         const guardPoint: Vec2 = {
-          x: lerp(target.x, HOOP_POS.x, 0.22),
-          y: lerp(target.y, HOOP_POS.y, 0.22),
+          x: lerp(target.x, HOOP_POS.x, isTrapping ? 0.08 : 0.22),
+          y: lerp(target.y, HOOP_POS.y, isTrapping ? 0.08 : 0.22),
         };
         const d = dist2D(actor.pos, guardPoint);
         if (d > 0.18) {
-          const step = Math.min(d, actor.speed * 0.78 * dt);
+          const step = Math.min(d, actor.speed * 0.78 * diffMod.defenseSpeedScale * dt);
           actor.pos.x += ((guardPoint.x - actor.pos.x) / d) * step;
           actor.pos.y += ((guardPoint.y - actor.pos.y) / d) * step;
           actor.facing = target.x >= actor.pos.x ? 1 : -1;
         }
-        actor.pose = 'defend';
+        // Physical Pick & Roll Screen Collision!
+        if (screenHitCooldown <= 0 && holder && dist2D(actor.pos, holder.pos) < 3.2) {
+          for (const scr of activeScreeners) {
+            if (dist2D(actor.pos, scr.pos) < 1.05) {
+              actor.pose = 'screen';
+              actor.poseTimer = 0.95;
+              const awayX = actor.pos.x >= scr.pos.x ? 1 : -1;
+              actor.pos.x = clamp(actor.pos.x + awayX * 0.55, -COURT_HALF_WIDTH + 0.5, COURT_HALF_WIDTH - 0.5);
+              screenHitCooldown = 1.6;
+              audio.squeak(0.95);
+              triggerHaptic(20);
+              triggerCallout('¡BLOQUEO SÓLIDO!', `${scr.name} frena a tu defensor · Espacio abierto`, '#38bdf8');
+              break;
+            }
+          }
+        }
+        if (actor.pose !== 'screen') {
+          actor.pose = 'defend';
+        }
       }
     }
 
-    // Update true court velocity on every actor so Rocketbox stride & lean react naturally
+    // Update true court velocity on every actor so Rocketbox stride & lean react naturally + sneaker squeaks on cuts!
     if (dt > 0.0004) {
       for (const actor of activePlay.actors) {
         const prev = prevPositions.get(actor.id);
         if (prev) {
-          actor.vel = {
-            x: (actor.pos.x - prev.x) / dt,
-            y: (actor.pos.y - prev.y) / dt,
-          };
+          const oldVx = actor.vel.x;
+          const oldVy = actor.vel.y;
+          const newVx = (actor.pos.x - prev.x) / dt;
+          const newVy = (actor.pos.y - prev.y) / dt;
+          actor.vel = { x: newVx, y: newVy };
+          const accel = Math.hypot(newVx - oldVx, newVy - oldVy);
+          if (accel > 4.2 && squeakCooldown <= 0 && !dragging) {
+            audio.squeak(0.55);
+            squeakCooldown = 0.55;
+          }
         }
       }
     }
@@ -1900,11 +2077,17 @@ export function renderMatchView(
           hitStopTimer = 0.05;
           audio.swish();
           audio.crowdCheer(lastShotWasThree ? 1.0 : 0.8);
+          if (lastShotWasThree || activePlay.isClutch) audio.organFanfare();
+          triggerHaptic([15, 30, 20]);
+          stage.triggerJuice('green_swish', { x: HOOP_POS.x, y: HOOP_POS.y, z: HOOP_POS.z });
+          if (activePlay.isClutch || isDerby) stage.triggerJuice('confetti');
         },
         onScoreRim: () => {
           audio.rimClank(0.6);
           setTimeout(() => audio.swish(), 60);
           audio.crowdCheer(0.75);
+          triggerHaptic(22);
+          if (lastShotWasGreen) stage.triggerJuice('green_swish', { x: HOOP_POS.x, y: HOOP_POS.y, z: HOOP_POS.z });
         },
         onRimBounce: () => audio.rimClank(0.95),
         onBackboard: () => audio.backboard(),
@@ -1937,13 +2120,16 @@ export function renderMatchView(
       }
 
       if (ball.scored && !playResolved) {
+        reboundWindowTimer = 0;
+        putbackBtn.style.display = 'none';
         const shooter = activePlay.actors.find((a) => a.id === lastShooterId) ?? activePlay.actors[0];
         const basePts = lastShotWasFreeThrow ? 1 : lastShotWasThree ? 3 : 2;
         const heroScored = shooter.isHero;
         const heroAssisted = !shooter.isHero && lastPasserWasHero;
         // Authentic 2+1 / 3+1 And-One on contested jumpshot or right after a Pump Fake!
         const andOneChance = pumpFakeBonusActive ? 0.62 : 0.34;
-        const andOne = heroScored && !lastShotWasFreeThrow && (lastShotContest < 1.75 || pumpFakeBonusActive) && Math.random() < andOneChance;
+        const andOne =
+          heroScored && !lastShotWasFreeThrow && (lastShotContest < 1.75 || pumpFakeBonusActive) && Math.random() < andOneChance;
         if (andOne) setTimeout(() => audio.whistle(), 140);
         const pts = basePts + (andOne ? 1 : 0);
 
@@ -1996,41 +2182,67 @@ export function renderMatchView(
             : heroScored
               ? `${career.player.name} anota ${pts} pts${ball.swish ? ' (Swish limpio)' : ''}.`
               : `${shooter.name} anota ${pts} pts tras asistencia de ${career.player.name}.`,
-          ratingDelta: (lastShotWasThree ? 0.85 : 0.65) + (ball.swish ? 0.2 : 0) + (andOne ? 0.3 : 0) + (activePlay.isClutch ? 0.35 : 0),
+          ratingDelta:
+            (lastShotWasThree ? 0.85 : 0.65) + (ball.swish ? 0.2 : 0) + (andOne ? 0.3 : 0) + (activePlay.isClutch ? 0.35 : 0),
           bonusAchieved: false,
         };
         outcome.bonusAchieved = evaluateBonus(outcome);
         finishCurrentPlay(outcome);
-      } else if (ball.missed && ball.flightElapsed > ball.flightDuration + 0.45 && !playResolved) {
-        const shooter = activePlay.actors.find((a) => a.id === lastShooterId);
-        triggerCallout('¡AL ARO Y FUERA!', 'El balón escupe el hierro', '#e54d42');
-        finishCurrentPlay({
-          success: false,
-          pointsScored: 0,
-          heroScored: false,
-          heroAssisted: false,
-          heroSteal: false,
-          heroBlock: false,
-          heroRebound: false,
-          turnover: false,
-          swish: false,
-          dunk: false,
-          threePointer: lastShotWasThree,
-          freeThrow: lastShotWasFreeThrow,
-          shotPoint:
-            shooter?.isHero && !lastShotWasFreeThrow
-              ? {
-                  x: lastShotOrigin.x,
-                  y: lastShotOrigin.y,
-                  made: false,
-                  isThree: lastShotWasThree,
-                  swish: false,
-                }
-              : undefined,
-          summary: `Fallo en el tiro (${lastShotWasThree ? 'triple' : 'tiro de campo'}). Rebote defensivo rival.`,
-          ratingDelta: -0.45,
-          bonusAchieved: false,
-        });
+      } else if (ball.missed && !playResolved) {
+        // Open Interactive Offensive Rebound / Putback Window when a rim miss bounces loose!
+        const hero = activePlay.actors.find((a) => a.isHero);
+        if (
+          !reboundWindowDone &&
+          reboundWindowTimer <= 0 &&
+          !lastShotWasFreeThrow &&
+          (ball.touchedRim || ball.touchedBackboard) &&
+          hero &&
+          dist2D(hero.pos, { x: HOOP_POS.x, y: HOOP_POS.y }) < 7.5
+        ) {
+          reboundWindowTimer = 0.95;
+          putbackBtn.style.display = 'inline-flex';
+          audio.crowdOoooh();
+        }
+        if (reboundWindowTimer > 0) {
+          reboundWindowTimer -= realDt;
+          if (reboundWindowTimer <= 0) {
+            reboundWindowDone = true;
+            putbackBtn.style.display = 'none';
+          }
+          return;
+        }
+        if (ball.flightElapsed > ball.flightDuration + 0.45) {
+          putbackBtn.style.display = 'none';
+          const shooter = activePlay.actors.find((a) => a.id === lastShooterId);
+          triggerCallout('¡AL ARO Y FUERA!', 'El balón escupe el hierro', '#e54d42');
+          finishCurrentPlay({
+            success: false,
+            pointsScored: 0,
+            heroScored: false,
+            heroAssisted: false,
+            heroSteal: false,
+            heroBlock: false,
+            heroRebound: false,
+            turnover: false,
+            swish: false,
+            dunk: false,
+            threePointer: lastShotWasThree,
+            freeThrow: lastShotWasFreeThrow,
+            shotPoint:
+              shooter?.isHero && !lastShotWasFreeThrow
+                ? {
+                    x: lastShotOrigin.x,
+                    y: lastShotOrigin.y,
+                    made: false,
+                    isThree: lastShotWasThree,
+                    swish: false,
+                  }
+                : undefined,
+            summary: `Fallo en el tiro (${lastShotWasThree ? 'triple' : 'tiro de campo'}). Rebote defensivo rival.`,
+            ratingDelta: -0.45,
+            bonusAchieved: false,
+          });
+        }
       }
     }
   }
@@ -2190,6 +2402,7 @@ export function renderMatchView(
   return () => {
     alive = false;
     cancelAnimationFrame(rafId);
+    audio.stopArenaAmbience();
     canvas.removeEventListener('contextmenu', onContextMenu);
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('pointermove', onPointerMove);

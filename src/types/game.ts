@@ -500,6 +500,43 @@ export interface CareerState {
   trainedThisRound: boolean;
   socialUsedThisRound: boolean;
   goatScore: number;
+  /* ====== v6 Deep Career RPG, Legacy & Custom Gear ====== */
+  mentorId?: string | null;
+  nemesisIds?: string[];
+  signatureShoe?: {
+    name: string;
+    brand: string;
+    primaryColor: string;
+    accentColor: string;
+    royaltyPerGame: number;
+    pairsSold: number;
+  } | null;
+  recentGames?: Array<{
+    round: number;
+    season: number;
+    points: number;
+    assists: number;
+    rebounds: number;
+    rating: number;
+    won: boolean;
+    opponentShort: string;
+  }>;
+  seasonAwardsHistory?: Array<{
+    season: number;
+    leagueName: string;
+    mvp: string;
+    dpoy: string;
+    roy: string;
+    sixthMan: string;
+    heroAwards: string[];
+  }>;
+  legacyMilestones?: string[];
+  visualGear?: {
+    shoePrimary: string;
+    shoeAccent: string;
+    sleeveColor: string | null;
+    headbandColor: string | null;
+  };
 }
 
 /* ====== On-Court 2.5D Tactical Play Types ====== */
@@ -548,6 +585,10 @@ export interface CourtActor {
   headbandColor: string | null;
   jerseyColor: string;
   accentColor: string;
+  shoePrimary?: string;
+  shoeAccent?: string;
+  sleeveColor?: string | null;
+  isScreener?: boolean;
   speed: number;
   cutDelay: number;
   skillRating: number;

@@ -1508,4 +1508,41 @@ select:focus-visible {
   .creation-page-modern {
     grid-template-columns: 1fr;
   }
+  .match-float-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+    padding: 0.45rem 0.6rem;
+  }
+  .scorebug-glass {
+    justify-content: center;
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+  }
+  .match-float-actions {
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+  .hud-pill-btn {
+    padding: 0.34rem 0.6rem;
+    font-size: 0.74rem;
+    min-height: 36px;
+  }
+  .play-banner-glass {
+    padding: 0.55rem 0.75rem;
+  }
+  .play-banner-glass h2 {
+    font-size: 1.02rem;
+  }
+  .play-banner-glass p {
+    font-size: 0.74rem;
+  }
+}
+
+.match-fullscreen,
+.match-fullscreen-stage {
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
 }

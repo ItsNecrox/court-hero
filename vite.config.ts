@@ -10,6 +10,19 @@ export default defineConfig({
     cors: true,
   },
   build: {
-    chunkSizeWarningLimit: 1000,
+    chunkSizeWarningLimit: 750,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-three',
+              test: /node_modules[\\/]three/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
   },
 });

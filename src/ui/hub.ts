@@ -53,9 +53,22 @@ import {
   openEventModal,
   openHelpModal,
   openPressConferenceModal,
+  openSettingsAndSlotsModal,
   openTransferOffersModal,
   showToast,
 } from './modals.ts';
+import { loadGameSettings } from '../sim/settings.ts';
+import type { CareerSlotIndex } from '../sim/storage.ts';
+import {
+  LEGACY_MILESTONES,
+  createSignatureShoe,
+  getActiveNemesisForOpponent,
+  getAvailableMentors,
+  getDynamicGoatRanking,
+  getSeasonAwardsRace,
+  selectVeteranMentor,
+  updateVisualGear,
+} from '../sim/v6Systems.ts';
 
 export type HubTab = 'matchday' | 'training' | 'shop' | 'league' | 'career';
 
@@ -72,6 +85,49 @@ function formatFollowers(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
+}
+
+function renderTrendChartSvg(career: CareerState): string {
+  const games = career.recentGames ?? [];
+  if (games.length < 2) {
+    return `<p style="margin:0;font-size:0.82rem;color:var(--ink-secondary);">Juega al menos 2 partidos para ver tu curva de evolución (Puntos y Nota media).</p>`;
+  }
+  const w = 320;
+  const h = 115;
+  const padX = 24;
+  const padY = 16;
+  const maxPts = Math.max(20, ...games.map((g) => g.points));
+  const stepX = (w - padX * 2) / Math.max(1, games.length - 1);
+
+  const ptsLine = games
+    .map((g, i) => `${(padX + i * stepX).toFixed(1)},${(h - padY - (g.points / maxPts) * (h - padY * 2)).toFixed(1)}`)
+    .join(' ');
+  const ratLine = games
+    .map((g, i) => `${(padX + i * stepX).toFixed(1)},${(h - padY - ((g.rating - 3) / 7) * (h - padY * 2)).toFixed(1)}`)
+    .join(' ');
+
+  const circles = games
+    .map((g, i) => {
+      const cx = (padX + i * stepX).toFixed(1);
+      const cy = (h - padY - (g.points / maxPts) * (h - padY * 2)).toFixed(1);
+      return `<circle cx="${cx}" cy="${cy}" r="3.4" fill="${g.won ? '#27c96d' : '#f59e0b'}" stroke="#0f1217" stroke-width="1"/>`;
+    })
+    .join('');
+
+  return `
+    <div style="display:grid;gap:0.4rem;">
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:360px;background:#121620;border:1px solid var(--border-subtle);border-radius:8px;" role="img" aria-label="Tendencia últimos partidos">
+        <polyline fill="none" stroke="#ff6a1a" stroke-width="2.2" points="${ptsLine}" />
+        <polyline fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="4 3" points="${ratLine}" />
+        ${circles}
+      </svg>
+      <div style="display:flex;gap:0.9rem;font-size:0.74rem;color:var(--ink-secondary);flex-wrap:wrap;">
+        <span><strong style="color:#ff6a1a;">━━</strong> Puntos (máx ${maxPts})</span>
+        <span><strong style="color:#38bdf8;">- -</strong> Valoración (3–10)</span>
+        <span><strong style="color:#27c96d;">●</strong> Victoria · <strong style="color:#f59e0b;">●</strong> Derrota</span>
+      </div>
+    </div>
+  `;
 }
 
 function renderShotChartSvg(shots: ShotChartPoint[]): string {
@@ -125,6 +181,10 @@ export function renderCareerHub(
     onPlayMatch: () => void;
     onPlaySpecialEvent: (invite: SpecialEventInvite) => void;
     onPlayDrill: (skill: SkillKey) => void;
+    onPlayShootaround: () => void;
+    onPlayTutorial: () => void;
+    onSwitchSlot: (slot: CareerSlotIndex) => void;
+    onImportCareer: (imported: CareerState) => void;
     onStateChanged: () => void;
     onResetCareer: () => void;
   },
@@ -262,13 +322,14 @@ export function renderCareerHub(
       <header class="topbar topbar-sleek">
         <div class="brand-lockup">
           <div class="brand-mark">COURT <span>HERO</span></div>
-          <span class="brand-pill-tag">3D EDITION</span>
+          <span class="brand-pill-tag">3D PRO</span>
         </div>
         <div class="topbar-meta">
           <span class="stat-chip money"><span class="label">Saldo</span>$${p.money.toLocaleString('es-ES')}</span>
           <span class="stat-chip"><span class="label">Fans</span><strong>${formatFollowers(p.followers)}</strong></span>
-          <button type="button" id="hub-mute-btn" class="btn btn-ghost" aria-label="Alternar audio">${audio.isMuted() ? '🔇 Audio: OFF' : '🔊 Audio: ON'}</button>
-          <button type="button" id="hub-help-btn" class="btn btn-ghost">❓ Cómo jugar</button>
+          <button type="button" id="hub-settings-btn" class="btn btn-ghost">⚙️ Ajustes / Slots</button>
+          <button type="button" id="hub-mute-btn" class="btn btn-ghost" aria-label="Alternar audio">${audio.isMuted() ? '🔇 OFF' : '🔊 ON'}</button>
+          <button type="button" id="hub-help-btn" class="btn btn-ghost">❓ Ayuda</button>
           <button type="button" id="hub-reset-btn" class="btn btn-ghost">↺ Nueva</button>
         </div>
       </header>
@@ -304,11 +365,19 @@ export function renderCareerHub(
               <div class="hq-stat"><strong>${career.careerTotals.games > 0 ? (career.careerTotals.points / career.careerTotals.games).toFixed(1) : '0.0'}</strong><span>PPP</span></div>
               <div class="hq-stat"><strong style="color:var(--accent-gold)">${career.trophies.length}</strong><span>Títulos</span></div>
             </div>
-            ${
-              activeTab !== 'matchday'
-                ? `<button type="button" id="hero-go-matchday-btn" class="btn btn-primary btn-lg hero-play-cta">🏀 Ir a Próximo Partido</button>`
-                : `<div class="hero-status-note">Tu siguiente partido 3D te espera abajo ↓</div>`
-            }
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;justify-content:flex-end;">
+              ${
+                !loadGameSettings().tutorialCompleted
+                  ? `<button type="button" id="hero-tutorial-btn" class="btn btn-gold" style="font-size:0.8rem;">🎓 Tutorial 3D (60s)</button>`
+                  : `<button type="button" id="hero-tutorial-btn" class="btn btn-ghost" style="font-size:0.78rem;">🎓 Tutorial 3D</button>`
+              }
+              <button type="button" id="hero-shootaround-btn" class="btn btn-secondary" style="font-size:0.8rem;">🏀 Pista Libre</button>
+              ${
+                activeTab !== 'matchday'
+                  ? `<button type="button" id="hero-go-matchday-btn" class="btn btn-primary hero-play-cta">Ir a Partido</button>`
+                  : ''
+              }
+            </div>
           </div>
         </div>
       </section>
@@ -333,7 +402,7 @@ export function renderCareerHub(
           </button>
           <button type="button" role="tab" aria-selected="${activeTab === 'career'}" class="tab-btn ${activeTab === 'career' ? 'active' : ''}" data-tab="career">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
-            <span>Legado y Mapa</span>
+            <span>Legado y GOAT</span>
           </button>
         </nav>
 
@@ -347,10 +416,30 @@ export function renderCareerHub(
       paint();
     });
 
+    root.querySelector('#hero-tutorial-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayTutorial();
+    });
+
+    root.querySelector('#hero-shootaround-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayShootaround();
+    });
+
+    root.querySelector('#hub-settings-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      openSettingsAndSlotsModal(career, {
+        onSwitchSlot: callbacks.onSwitchSlot,
+        onImportCareer: callbacks.onImportCareer,
+      });
+    });
+
     root.querySelector('#hub-mute-btn')?.addEventListener('click', () => {
       const m = audio.toggleMute();
       const b = root.querySelector('#hub-mute-btn')!;
-      b.textContent = m ? 'Audio: OFF' : 'Audio: ON';
+      b.textContent = m ? '🔇 OFF' : '🔊 ON';
     });
 
     root.querySelector('#hub-help-btn')?.addEventListener('click', () => {
@@ -505,17 +594,26 @@ export function renderCareerHub(
       const away = getTeamInCareer(career, nextFixture.awayTeamId).team;
       const isInjured = p.injuryGamesLeft > 0;
       const isDerby = isDerbyMatchup(career, nextFixture.homeTeamId, nextFixture.awayTeamId);
+      const oppTeamId = nextFixture.homeTeamId === career.teamId ? nextFixture.awayTeamId : nextFixture.homeTeamId;
+      const nemesis = getActiveNemesisForOpponent(career, oppTeamId);
       const intensiveCost = Math.max(200, league.baseSalary);
       matchupHtml = `
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
           <div>
-            <p class="dialog-kicker" style="margin:0 0 0.15rem;color:${isDerby ? 'var(--accent-danger)' : 'var(--accent-gold)'};">
-              ${isDerby ? '🔥 DERBI HISTÓRICO (+45% GRADA · DOBLE AFICIÓN) · ' : ''}${nextFixture.isPlayoff ? `PLAYOFFS · ${nextFixture.playoffStage}` : `${league.name} · JORNADA ${nextFixture.round} DE ${league.gamesPerSeason}`}
+            <p class="dialog-kicker" style="margin:0 0 0.15rem;color:${isDerby || nemesis ? 'var(--accent-danger)' : 'var(--accent-gold)'};">
+              ${isDerby ? '🔥 DERBI HISTÓRICO (+45% GRADA) · ' : ''}${nemesis ? `⚔️ DUELO NÉMESIS vs ${nemesis.name} (${nemesis.ppg} PPG) · ` : ''}${nextFixture.isPlayoff ? `PLAYOFFS · ${nextFixture.playoffStage}` : `${league.name} · JORNADA ${nextFixture.round} DE ${league.gamesPerSeason}`}
             </p>
             <h1 class="panel-title" style="margin:0;font-size:1.75rem;">${home.arenaName}</h1>
           </div>
           <span class="stat-chip"><span class="label">Rol</span><strong>${p.role}</strong></span>
         </div>
+        ${
+          nemesis
+            ? `<div style="margin:0.55rem 0;padding:0.55rem 0.85rem;background:rgba(229,77,66,0.14);border:1px solid rgba(229,77,66,0.45);border-radius:8px;font-size:0.82rem;color:var(--ink-primary);">
+                ⚔️ <strong>Rivalidad Directa (${nemesis.position}):</strong> Te enfrentas a <strong>${nemesis.name}</strong> (${nemesis.ovr} OVR · ${nemesis.ppg} PPG). ¡Gana el partido para llevarte <strong>+900 seguidores extra</strong> y subir en el debate MVP!
+              </div>`
+            : ''
+        }
 
         <div class="matchup-banner">
           <div class="team-side">
@@ -786,18 +884,46 @@ export function renderCareerHub(
 
   function renderTrainingTab(container: HTMLElement): void {
     const p = career.player;
+    const mentors = getAvailableMentors(career);
     container.innerHTML = `
       <div class="panel" style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.8rem;">
         <div>
-          <h2 class="panel-title" style="margin-bottom:0.2rem;">Entrenamiento en Pista 2.5D</h2>
+          <h2 class="panel-title" style="margin-bottom:0.2rem;">Entrenamiento en Pista 3D</h2>
           <p style="margin:0;color:var(--ink-secondary);font-size:0.88rem;">
-            ${career.trainedThisRound ? 'Ya completaste tu sesión previa a esta jornada. ¡Juega el partido para desbloquear la siguiente!' : 'Juega el minijuego en pista para ganar hasta +4 puntos, haz entreno rápido (+1) o descansa (+26% Energía).'}
+            ${career.trainedThisRound ? 'Ya completaste tu sesión previa a esta jornada. ¡Puedes practicar gratis en Pista Libre 3D o saltar al partido!' : 'Juega el minijuego en pista para ganar hasta +6 puntos (con Mentor), haz entreno rápido o descansa (+26% Energía).'}
           </p>
         </div>
-        <button type="button" id="rest-recovery-btn" class="btn btn-gold" ${career.trainedThisRound ? 'disabled' : ''}>
-          Descanso y Fisio (+26% Energía)
-        </button>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <button type="button" id="train-shootaround-btn" class="btn btn-secondary">🏀 Pista Libre 3D (Sin Energía)</button>
+          <button type="button" id="train-tutorial-btn" class="btn btn-ghost">🎓 Tutorial 3D</button>
+          <button type="button" id="rest-recovery-btn" class="btn btn-gold" ${career.trainedThisRound ? 'disabled' : ''}>
+            Descanso y Fisio (+26% Energía)
+          </button>
+        </div>
       </div>
+
+      ${
+        mentors.length > 0
+          ? `<section class="panel" style="margin-bottom:1rem;border-color:rgba(56,189,248,0.35);">
+              <h3 class="panel-title" style="font-size:1.05rem;margin-bottom:0.35rem;">🤝 Mentor Veterano de Vestuario (Bono x1,5 de Entrenamiento)</h3>
+              <p style="margin:0 0 0.65rem;font-size:0.8rem;color:var(--ink-secondary);">
+                Elige a un compañero experimentado para entrenar juntos: multiplicará x1,5 tu ganancia en su especialidad y mejorará la química del equipo en pista.
+              </p>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:0.5rem;">
+                ${mentors
+                  .map((m) => {
+                    const active = career.mentorId === m.id;
+                    return `
+                    <button type="button" class="btn ${active ? 'btn-primary' : 'btn-ghost'} pick-mentor-btn" data-mentor="${m.id}" style="text-align:left;padding:0.55rem 0.7rem;display:grid;gap:0.15rem;">
+                      <strong style="font-size:0.84rem;">#${m.number} ${m.name} (${m.position} · ${m.ovr} OVR) ${active ? '✓' : ''}</strong>
+                      <span style="font-size:0.73rem;opacity:0.85;font-weight:400;">${m.specialtyLabel}</span>
+                    </button>`;
+                  })
+                  .join('')}
+              </div>
+            </section>`
+          : ''
+      }
 
       <div class="cards-grid">
         ${SKILL_META.map(
@@ -823,6 +949,28 @@ export function renderCareerHub(
         ).join('')}
       </div>
     `;
+
+    container.querySelector('#train-shootaround-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayShootaround();
+    });
+
+    container.querySelector('#train-tutorial-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayTutorial();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('.pick-mentor-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const res = selectVeteranMentor(career, btn.dataset.mentor!);
+        callbacks.onStateChanged();
+        showToast(res.message);
+        paint();
+      });
+    });
 
     container.querySelector('#rest-recovery-btn')?.addEventListener('click', () => {
       audio.uiClick();
@@ -861,6 +1009,77 @@ export function renderCareerHub(
       { key: 'lifestyle', title: 'Estilo de Vida y Marca Personal' },
     ];
 
+    const curGear = career.visualGear ?? {
+      shoePrimary: career.signatureShoe?.primaryColor ?? '#ffffff',
+      shoeAccent: career.signatureShoe?.accentColor ?? '#ff6a1a',
+      sleeveColor: '#141821',
+      headbandColor: p.appearance.headbandColor ?? '#f4efe6',
+    };
+    const sigShoe = career.signatureShoe;
+    const signatureShoeHtml = `
+      <section class="panel" style="margin-bottom:1.25rem;border-color:rgba(255,106,26,0.45);background:linear-gradient(135deg, rgba(255,106,26,0.10), rgba(16,20,28,0.96));">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;margin-bottom:0.7rem;">
+          <div>
+            <h2 class="panel-title" style="margin:0 0 0.15rem;">👟 Signature Shoe & Vestuario 3D en Pista</h2>
+            <p style="margin:0;font-size:0.82rem;color:var(--ink-secondary);">
+              ${
+                sigShoe
+                  ? `Tu línea activa: <strong style="color:var(--accent-gold);">${sigShoe.name} (${sigShoe.brand})</strong> · ${sigShoe.pairsSold.toLocaleString('es-ES')} pares vendidos · <strong>+$${sigShoe.royaltyPerGame}/partido</strong> en regalías.`
+                  : 'Personaliza los colores de tus zapatillas, manga de tiro y cinta visibles en el jugador 3D (y al llegar a 70 OVR lanza tu propia línea Signature Shoe con regalías).'
+              }
+            </p>
+          </div>
+          ${sigShoe ? `<span class="stat-chip money"><span class="label">Regalías</span>+$${sigShoe.royaltyPerGame}/p</span>` : ''}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.6rem;align-items:end;">
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Nombre Zapatilla</span>
+            <input type="text" id="sig-shoe-name" value="${sigShoe?.name ?? `${p.name.split(' ').slice(-1)[0]} Pro 1`}" style="padding:0.42rem 0.6rem;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-arena);color:var(--ink-primary);" />
+          </label>
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Marca</span>
+            <select id="sig-shoe-brand" style="padding:0.42rem 0.6rem;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-arena);color:var(--ink-primary);">
+              ${['AeroKicks', 'Volt Sport', 'Apex Court', 'Nova Hoops']
+                .map((b) => `<option value="${b}" ${sigShoe?.brand === b ? 'selected' : ''}>${b}</option>`)
+                .join('')}
+            </select>
+          </label>
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Base Zapatilla 3D</span>
+            <input type="color" id="gear-shoe-primary" value="${curGear.shoePrimary}" style="width:100%;height:34px;border:none;border-radius:6px;background:transparent;cursor:pointer;" />
+          </label>
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Detalle / Swoosh 3D</span>
+            <input type="color" id="gear-shoe-accent" value="${curGear.shoeAccent}" style="width:100%;height:34px;border:none;border-radius:6px;background:transparent;cursor:pointer;" />
+          </label>
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Manga de Tiro 3D</span>
+            <select id="gear-sleeve-color" style="padding:0.42rem 0.6rem;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-arena);color:var(--ink-primary);">
+              <option value="#141821" ${curGear.sleeveColor === '#141821' ? 'selected' : ''}>Negro Pro</option>
+              <option value="#f4efe6" ${curGear.sleeveColor === '#f4efe6' ? 'selected' : ''}>Blanco Clásico</option>
+              <option value="#e85d22" ${curGear.sleeveColor === '#e85d22' ? 'selected' : ''}>Naranja Fuego</option>
+              <option value="#2563eb" ${curGear.sleeveColor === '#2563eb' ? 'selected' : ''}>Azul Eléctrico</option>
+              <option value="#e6b325" ${curGear.sleeveColor === '#e6b325' ? 'selected' : ''}>Dorado MVP</option>
+            </select>
+          </label>
+          <label style="display:grid;gap:0.25rem;font-size:0.78rem;">
+            <span>Cinta de Cabeza 3D</span>
+            <select id="gear-headband-color" style="padding:0.42rem 0.6rem;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-arena);color:var(--ink-primary);">
+              <option value="#f4efe6" ${curGear.headbandColor === '#f4efe6' ? 'selected' : ''}>Blanca</option>
+              <option value="#141821" ${curGear.headbandColor === '#141821' ? 'selected' : ''}>Negra</option>
+              <option value="#e6b325" ${curGear.headbandColor === '#e6b325' ? 'selected' : ''}>Dorada</option>
+              <option value="#dc2626" ${curGear.headbandColor === '#dc2626' ? 'selected' : ''}>Roja</option>
+              <option value="" ${!curGear.headbandColor ? 'selected' : ''}>Sin cinta</option>
+            </select>
+          </label>
+        </div>
+        <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.75rem;">
+          <button type="button" id="apply-gear-3d-btn" class="btn btn-secondary">Aplicar Equipamiento 3D</button>
+          <button type="button" id="launch-sig-shoe-btn" class="btn btn-gold">${sigShoe ? 'Actualizar Signature Shoe' : '🚀 Lanzar Mi Signature Shoe (70+ OVR)'}</button>
+        </div>
+      </section>
+    `;
+
     const financeBanner = `
       <section class="panel" style="margin-bottom:1.2rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.8rem;">
         <div>
@@ -874,6 +1093,7 @@ export function renderCareerHub(
           <span class="stat-chip"><span class="label">Patrimonio Neto</span><strong style="color:var(--accent-swish)">$${netWorth.toLocaleString('es-ES')}</strong></span>
         </div>
       </section>
+      ${signatureShoeHtml}
     `;
 
     const investmentsHtml = `
@@ -971,6 +1191,35 @@ export function renderCareerHub(
           </section>`,
         )
         .join('');
+
+    container.querySelector('#apply-gear-3d-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const shoePrimary = (container.querySelector('#gear-shoe-primary') as HTMLInputElement)?.value || '#ffffff';
+      const shoeAccent = (container.querySelector('#gear-shoe-accent') as HTMLInputElement)?.value || '#ff6a1a';
+      const sleeveColor = (container.querySelector('#gear-sleeve-color') as HTMLSelectElement)?.value || '#141821';
+      const hbVal = (container.querySelector('#gear-headband-color') as HTMLSelectElement)?.value ?? '';
+      updateVisualGear(career, {
+        shoePrimary,
+        shoeAccent,
+        sleeveColor,
+        headbandColor: hbVal || null,
+      });
+      callbacks.onStateChanged();
+      showToast('Equipamiento 3D actualizado · ¡Se verá en tu atleta en el próximo partido!');
+      paint();
+    });
+
+    container.querySelector('#launch-sig-shoe-btn')?.addEventListener('click', () => {
+      audio.uiClick();
+      const name = (container.querySelector('#sig-shoe-name') as HTMLInputElement)?.value || '';
+      const brand = (container.querySelector('#sig-shoe-brand') as HTMLSelectElement)?.value || 'AeroKicks';
+      const primaryColor = (container.querySelector('#gear-shoe-primary') as HTMLInputElement)?.value || '#ffffff';
+      const accentColor = (container.querySelector('#gear-shoe-accent') as HTMLInputElement)?.value || '#ff6a1a';
+      const res = createSignatureShoe(career, { name, brand, primaryColor, accentColor });
+      callbacks.onStateChanged();
+      showToast(res.message);
+      paint();
+    });
 
     container.querySelectorAll<HTMLButtonElement>('.buy-inv-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1277,12 +1526,81 @@ export function renderCareerHub(
             </div>
           </section>
 
+          <section class="panel" style="border-color:rgba(230,179,37,0.45);background:linear-gradient(135deg, rgba(230,179,37,0.09), rgba(16,20,28,0.96));">
+            ${(() => {
+              const goat = getDynamicGoatRanking(career);
+              const awards = getSeasonAwardsRace(career);
+              const unlockedMs = new Set(career.legacyMilestones ?? []);
+              return `
+                <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.5rem;">
+                  <h2 class="panel-title" style="margin:0;">👑 Ranking GOAT Dinámico y Hall of Fame</h2>
+                  <span class="stat-chip"><span class="label">Hall of Fame</span><strong style="color:var(--accent-gold);">${goat.hofProbabilityPct}%</strong></span>
+                </div>
+                <div style="display:flex;gap:0.85rem;flex-wrap:wrap;font-size:0.82rem;margin-bottom:0.65rem;color:var(--ink-secondary);">
+                  <span>🔥 Ranking Afición: <strong style="color:var(--ink-primary);">#${goat.heroFanRank}</strong></span>
+                  <span>📰 Ranking Prensa: <strong style="color:var(--ink-primary);">#${goat.heroMediaRank}</strong></span>
+                </div>
+                <div class="meter-track" style="margin-bottom:0.85rem;"><div class="meter-fill good" style="width:${goat.hofProbabilityPct}%"></div></div>
+                <div class="table-wrapper" style="margin-bottom:1rem;">
+                  <table class="arena-table" style="font-size:0.78rem;">
+                    <thead><tr><th>#</th><th>Leyenda</th><th class="num">Anillos</th><th class="num">PTS</th><th class="num">Fans</th><th class="num">Prensa</th></tr></thead>
+                    <tbody>
+                      ${goat.entries
+                        .slice(0, 8)
+                        .map(
+                          (e, idx) => `
+                          <tr class="${e.isHero ? 'is-player-team' : ''}">
+                            <td>${idx + 1}</td>
+                            <th>${e.name}</th>
+                            <td class="num">${e.rings}</td>
+                            <td class="num">${e.points.toLocaleString('es-ES')}</td>
+                            <td class="num">${e.fanScore}</td>
+                            <td class="num">${e.mediaScore}</td>
+                          </tr>`,
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+
+                <h3 class="panel-title" style="font-size:1.05rem;margin-bottom:0.45rem;">🏆 Carrera de Premios de la Temporada ${career.season}</h3>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.45rem;margin-bottom:0.95rem;">
+                  ${awards
+                    .map(
+                      (a) => `
+                      <div style="padding:0.55rem 0.7rem;background:var(--bg-arena);border-radius:6px;border:1px solid ${a.heroRank === 1 ? 'var(--accent-gold)' : 'var(--border-subtle)'};">
+                        <div style="display:flex;justify-content:space-between;font-size:0.78rem;">
+                          <strong style="color:${a.heroRank === 1 ? 'var(--accent-gold)' : 'var(--ink-primary)'};">${a.title}</strong>
+                          <span>${a.heroRank > 0 ? `#${a.heroRank}` : '—'}</span>
+                        </div>
+                        <div style="font-size:0.75rem;color:var(--accent-swish);margin-top:0.15rem;">Líder: ${a.leader}</div>
+                        <div style="font-size:0.72rem;color:var(--ink-secondary);margin-top:0.1rem;">${a.heroNote}</div>
+                      </div>`,
+                    )
+                    .join('')}
+                </div>
+
+                <h3 class="panel-title" style="font-size:1.02rem;margin-bottom:0.4rem;">⭐ Hitos de Legado (${unlockedMs.size}/${LEGACY_MILESTONES.length})</h3>
+                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                  ${LEGACY_MILESTONES.map((ms) => {
+                    const ok = unlockedMs.has(ms.id);
+                    return `<span style="font-size:0.73rem;padding:0.25rem 0.55rem;border-radius:999px;border:1px solid ${ok ? 'var(--accent-gold)' : 'var(--border-subtle)'};background:${ok ? 'rgba(230,179,37,0.16)' : 'var(--bg-arena)'};color:${ok ? 'var(--accent-gold)' : 'var(--ink-secondary)'};" title="${ms.desc}">${ok ? '✓ ' : '🔒 '}${ms.label}</span>`;
+                  }).join('')}
+                </div>
+              `;
+            })()}
+          </section>
+
           <section class="panel">
-            <h2 class="panel-title">Mapa de Tiro de Temporada (Shot Chart)</h2>
+            <h2 class="panel-title">Mapa de Tiro y Tendencia Reciente</h2>
             <p style="margin:0 0 0.7rem;font-size:0.82rem;color:var(--ink-secondary);">
               Cada lanzamiento en pista queda registrado: <strong style="color:var(--accent-swish)">● Encestado</strong> · <strong style="color:var(--accent-danger)">× Fallado</strong>.
             </p>
             ${renderShotChartSvg(career.shotChart)}
+            <div style="margin-top:0.95rem;padding-top:0.85rem;border-top:1px solid var(--border-subtle);">
+              <h3 class="panel-title" style="font-size:1rem;margin-bottom:0.45rem;">📈 Evolución (Últimos 10 Partidos)</h3>
+              ${renderTrendChartSvg(career)}
+            </div>
           </section>
 
           <section class="panel">

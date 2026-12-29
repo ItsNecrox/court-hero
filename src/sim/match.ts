@@ -11,7 +11,7 @@ import type {
   Team,
   TeammateProfile,
 } from '../types/game.ts';
-import { buildMatchPlayPlan } from '../engine/plays.ts';
+import { buildMatchPlayPlan, createPlayScenario } from '../engine/plays.ts';
 import { clamp } from '../engine/math.ts';
 
 export interface PlayByPlayLine {
@@ -26,11 +26,13 @@ export interface LiveMatchState {
   homeTeam: Team;
   awayTeam: Team;
   playerTeamId: string;
+  roster?: TeammateProfile[];
   league: LeagueConfig;
   attitude: MatchAttitude;
   homeScore: number;
   awayScore: number;
   currentPlayIndex: number;
+  overtimeCount: number;
   plays: PlayScenario[];
   outcomes: PlayOutcome[];
   shots: ShotChartPoint[];
@@ -87,11 +89,13 @@ export function createLiveMatch(params: {
     homeTeam,
     awayTeam,
     playerTeamId,
+    roster,
     league,
     attitude,
     homeScore: 0,
     awayScore: 0,
     currentPlayIndex: 0,
+    overtimeCount: 0,
     plays,
     outcomes: [],
     shots: [],
@@ -265,6 +269,9 @@ export function recordPlayOutcome(
       if (isHome) match.homeScore += outcome.pointsScored;
       else match.awayScore += outcome.pointsScored;
     }
+    if (outcome.heroRebound) {
+      match.box.rebounds += 1;
+    }
     if (outcome.heroScored) {
       match.box.points += outcome.pointsScored;
       if (outcome.freeThrow) {
@@ -327,9 +334,40 @@ export function recordPlayOutcome(
 
   if (match.currentPlayIndex >= match.plays.length) {
     if (match.homeScore === match.awayScore) {
+      if (!match.fouledOut && match.overtimeCount < 3) {
+        // Real playable Overtime sudden-death play!
+        match.overtimeCount += 1;
+        const playerTeam = isHome ? match.homeTeam : match.awayTeam;
+        const oppTeam = isHome ? match.awayTeam : match.homeTeam;
+        const otPlay = createPlayScenario({
+          index: match.plays.length,
+          kind: match.overtimeCount % 2 === 1 ? 'clutch_buzzer' : 'defense_stop',
+          quarter: 4 + match.overtimeCount,
+          gameClockSec: 6,
+          player,
+          team: playerTeam,
+          opponent: oppTeam,
+          league: match.league,
+          seed: 700 + match.overtimeCount * 43,
+          roster: match.roster,
+        });
+        otPlay.quarter = 4 + match.overtimeCount;
+        otPlay.title = `PRÓRROGA OT${match.overtimeCount} · ¡MUERTE SÚBITA!`;
+        otPlay.subtitle = `Empate ${match.homeScore}-${match.awayScore} · Todo se decide en esta posesión`;
+        otPlay.isClutch = true;
+        match.plays.push(otPlay);
+        match.log.unshift({
+          quarter: 4 + match.overtimeCount,
+          clock: `OT${match.overtimeCount}`,
+          text: `¡PRÓRROGA OT${match.overtimeCount}! Empate ${match.homeScore}-${match.awayScore}. Posesión decisiva en juego.`,
+          highlight: 'neutral',
+        });
+        evaluateStarGoals(match);
+        return;
+      }
       const heroHot = match.box.rating >= 7.2 && !match.fouledOut;
-      const myOt = 8 + (heroHot ? 3 : 0);
-      const oppOt = 8 + (heroHot ? 0 : 2);
+      const myOt = 6 + (heroHot ? 3 : 0);
+      const oppOt = 6 + (heroHot ? 0 : 2);
       if (isHome) {
         match.homeScore += myOt;
         match.awayScore += oppOt;
@@ -338,7 +376,7 @@ export function recordPlayOutcome(
         match.homeScore += oppOt;
       }
       match.log.unshift({
-        quarter: 4,
+        quarter: 4 + Math.max(1, match.overtimeCount),
         clock: 'PRÓR.',
         text: `Prórroga vibrante: final ${match.homeTeam.shortName} ${match.homeScore} - ${match.awayScore} ${match.awayTeam.shortName}.`,
         highlight: heroHot ? 'good' : 'bad',

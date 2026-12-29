@@ -179,14 +179,18 @@ function patchRocketboxBodyMaterial(origMat: THREE.MeshStandardMaterial, actor: 
   const lastName = actor.name.split(' ').slice(-1)[0] || actor.name;
   const printTex = getJerseyPrintTexture(actor.jerseyColor, actor.accentColor, actor.number, lastName);
 
-  const hasArmSleeve = actor.isHero || seed % 3 === 0;
+  const hasArmSleeve = actor.sleeveColor ? true : actor.isHero || seed % 3 === 0;
   const hasKneeSleeve = actor.isHero || seed % 2 === 1;
+  const customShoe = Boolean(actor.shoePrimary);
 
   const uniforms = {
     uSkin: { value: new THREE.Color(actor.skinTone) },
     uJersey: { value: new THREE.Color(actor.jerseyColor) },
     uAccent: { value: new THREE.Color(actor.accentColor) },
-    uSleeve: { value: new THREE.Color(actor.isHero ? '#141821' : '#f2efe8') },
+    uSleeve: { value: new THREE.Color(actor.sleeveColor ?? (actor.isHero ? '#141821' : '#f2efe8')) },
+    uShoePrimary: { value: new THREE.Color(actor.shoePrimary ?? '#f2efe8') },
+    uShoeAccent: { value: new THREE.Color(actor.shoeAccent ?? actor.accentColor) },
+    uHasCustomShoe: { value: customShoe ? 1.0 : 0.0 },
     uHasArmSleeve: { value: hasArmSleeve ? 1.0 : 0.0 },
     uHasKneeSleeve: { value: hasKneeSleeve ? 1.0 : 0.0 },
     uSock: { value: new THREE.Color(actor.team === 'offense' ? '#f4f2ec' : '#1b202b') },
@@ -220,6 +224,9 @@ function patchRocketboxBodyMaterial(origMat: THREE.MeshStandardMaterial, actor: 
         uniform vec3 uJersey;
         uniform vec3 uAccent;
         uniform vec3 uSleeve;
+        uniform vec3 uShoePrimary;
+        uniform vec3 uShoeAccent;
+        uniform float uHasCustomShoe;
         uniform float uHasArmSleeve;
         uniform float uHasKneeSleeve;
         uniform vec3 uSock;
@@ -274,11 +281,15 @@ function patchRocketboxBodyMaterial(origMat: THREE.MeshStandardMaterial, actor: 
           bool isSockStripe = buv.y > 0.432 && buv.y < 0.448;
           outCol = (isSockStripe ? uAccent : uSock) * sockShade;
         }
-        // 4. Photorealistic Basketball Sneakers (preserve laces/mesh/sole, tint accent swoosh!)
+        // 4. Photorealistic Basketball Sneakers (Signature Shoe custom colorway + accent swoosh!)
         else if (buv.y > 0.835 && buv.x > 0.205 && buv.x < 0.795) {
           outCol = orig;
+          if (uHasCustomShoe > 0.5) {
+            float shoeShade = clamp(origLum / 0.45, 0.42, 1.25);
+            outCol = mix(orig, uShoePrimary * shoeShade, 0.72);
+          }
           if (orig.r > orig.g * 1.45 + 0.035) {
-            outCol = mix(orig, uAccent * clamp(origLum * 3.2, 0.45, 1.2), 0.85);
+            outCol = mix(orig, uShoeAccent * clamp(origLum * 3.2, 0.45, 1.2), 0.90);
           }
         }
         // 5. Realistic Muscular Human Skin (arms, shoulders, hands, thighs, calves)

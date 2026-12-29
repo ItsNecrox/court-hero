@@ -300,9 +300,13 @@ export function createPlayScenario(params: {
     }
 
     case 'pick_and_roll': {
+      const screener = makeMate(1, -0.5 * side, 6.9, 0.7 * side, 2.2);
+      screener.isScreener = true;
+      screener.pose = 'screen';
+      screener.cutDelay = 1.05;
       const actors: CourtActor[] = [
         makeHero(-2.2 * side, 8.6, true, 'dribble', -2.8 * side, 6.5),
-        makeMate(1, -0.5 * side, 6.9, 0.7 * side, 2.2),
+        screener,
         makeMate(2, 5.2 * side, 5.2, 6.5 * side, 2.8),
         makeDef(1, -1.6 * side, 7.1, -1.0 * side, 6.4),
         makeDef(2, 0.2 * side, 4.9, 0.4 * side, 3.6),
@@ -312,8 +316,8 @@ export function createPlayScenario(params: {
         id: `play_${index}_pnr`,
         kind,
         title: 'Pick & Roll en Cabecera',
-        subtitle: 'Lee la ayuda defensiva',
-        instruction: 'Dibuja un pase con curva al pívot que continúa al aro, abre a la esquina o lanza tras bote.',
+        subtitle: 'Usa el bloqueo físico y lee la ayuda',
+        instruction: 'Rodea el bloqueo del pívot para frenar a tu defensor, dobla el balón al roll o lanza limpio.',
         quarter,
         gameClockSec,
         shotClockSec: 12,

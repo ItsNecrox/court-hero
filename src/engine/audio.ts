@@ -1,19 +1,36 @@
+import { loadGameSettings } from '../sim/settings.ts';
+
 /**
- * Zero-dependency procedural Web Audio synthesizer inspired by shadow-starter/studio/sound.js.
- * Produces authentic basketball arena audio cues (bounce, squeak, swish, rim clank, dunk boom, buzzer, crowd).
+ * Zero-dependency procedural Web Audio arena sound engine.
+ * Produces authentic basketball SFX (bounce, squeak, swish, green chime, rim clank,
+ * dunk boom, whistle, buzzer, crowd cheer/gasp, stadium organ riffs) plus a dynamic
+ * looping crowd ambience bed with independent SFX/Ambient volume controls.
  */
 class ArenaAudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private noiseBuffer: AudioBuffer | null = null;
+  private ambienceSrc: AudioBufferSourceNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private ambienceFilter: BiquadFilterNode | null = null;
+  private currentAmbienceLevel = 0.25;
+
+  private get sfxGain(): number {
+    return loadGameSettings().sfxVolume;
+  }
+
+  private get ambientGain(): number {
+    return loadGameSettings().ambientVolume;
+  }
 
   public unlock(): void {
     if (this.muted) return;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
-      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.0);
+      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 3.0);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -26,7 +43,76 @@ class ArenaAudioEngine {
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    if (this.muted) {
+      this.stopArenaAmbience();
+    }
     return this.muted;
+  }
+
+  public syncVolumes(): void {
+    if (this.ambienceGain && this.ctx) {
+      const target = this.muted ? 0.0001 : Math.max(0.0001, this.ambientGain * (0.045 + this.currentAmbienceLevel * 0.075));
+      this.ambienceGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+    }
+  }
+
+  public startArenaAmbience(initialLevel = 0.25): void {
+    this.currentAmbienceLevel = initialLevel;
+    const ctx = this.ready();
+    if (!ctx || !this.noiseBuffer) return;
+    if (this.ambienceSrc) {
+      this.setAmbienceIntensity(initialLevel);
+      return;
+    }
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 540 + initialLevel * 420;
+      filter.Q.value = 0.7;
+
+      const gain = ctx.createGain();
+      const targetVol = Math.max(0.0001, this.ambientGain * (0.045 + initialLevel * 0.075));
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(targetVol, ctx.currentTime + 0.6);
+
+      src.connect(filter).connect(gain).connect(ctx.destination);
+      src.start();
+
+      this.ambienceSrc = src;
+      this.ambienceFilter = filter;
+      this.ambienceGain = gain;
+    } catch {
+      // Ignore autoplay restrictions until user gesture
+    }
+  }
+
+  public setAmbienceIntensity(level: number): void {
+    this.currentAmbienceLevel = Math.max(0, Math.min(1, level));
+    if (!this.ctx || !this.ambienceGain || !this.ambienceFilter || this.muted) return;
+    const now = this.ctx.currentTime;
+    const targetVol = Math.max(0.0001, this.ambientGain * (0.042 + this.currentAmbienceLevel * 0.085));
+    this.ambienceGain.gain.setTargetAtTime(targetVol, now, 0.25);
+    this.ambienceFilter.frequency.setTargetAtTime(520 + this.currentAmbienceLevel * 620, now, 0.25);
+  }
+
+  public stopArenaAmbience(): void {
+    if (this.ambienceSrc) {
+      try {
+        this.ambienceSrc.stop();
+        this.ambienceSrc.disconnect();
+      } catch {
+        // Ignore already stopped
+      }
+      this.ambienceSrc = null;
+    }
+    this.ambienceGain?.disconnect();
+    this.ambienceFilter?.disconnect();
+    this.ambienceGain = null;
+    this.ambienceFilter = null;
   }
 
   private createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
@@ -36,8 +122,8 @@ class ArenaAudioEngine {
     let last = 0;
     for (let i = 0; i < length; i++) {
       const white = Math.random() * 2 - 1;
-      // Slightly warmed noise
-      data[i] = (last + 0.28 * white) / 1.28;
+      // Warmed pink-ish noise
+      data[i] = (last + 0.24 * white) / 1.24;
       last = data[i];
     }
     return buffer;
@@ -52,42 +138,68 @@ class ArenaAudioEngine {
 
   public bounce(intensity = 0.8): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(145, t);
     osc.frequency.exponentialRampToValueAtTime(52, t + 0.085);
-    gain.gain.setValueAtTime(0.24 * intensity, t);
+    gain.gain.setValueAtTime(0.24 * intensity * vol, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);
     osc.stop(t + 0.12);
   }
 
-  public squeak(): void {
+  public squeak(intensity = 0.8): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    const base = 2100 + Math.random() * 350;
+    const base = 2050 + Math.random() * 480;
     osc.frequency.setValueAtTime(base, t);
-    osc.frequency.exponentialRampToValueAtTime(base * 1.28, t + 0.04);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.88, t + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.26, t + 0.038);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.84, t + 0.085);
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.055, t + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    gain.gain.linearRampToValueAtTime(0.048 * intensity * vol, t + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);
-    osc.stop(t + 0.1);
+    osc.stop(t + 0.095);
+  }
+
+  public greenRelease(): void {
+    const ctx = this.ready();
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    // Signature crisp emerald-green release harmonic chime (C6 + G6)
+    const notes = [1046.5, 1567.98];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const start = t + idx * 0.045;
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.015, start + 0.24);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime((idx === 0 ? 0.14 : 0.12) * vol, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.26);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.28);
+    });
   }
 
   public pass(): void {
     const ctx = this.ready();
-    if (!ctx || !this.noiseBuffer) return;
+    const vol = this.sfxGain;
+    if (!ctx || !this.noiseBuffer || vol <= 0.01) return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -98,7 +210,7 @@ class ArenaAudioEngine {
     filter.Q.value = 1.6;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.14, t + 0.03);
+    gain.gain.linearRampToValueAtTime(0.14 * vol, t + 0.03);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(t);
@@ -107,7 +219,8 @@ class ArenaAudioEngine {
 
   public swish(): void {
     const ctx = this.ready();
-    if (!ctx || !this.noiseBuffer) return;
+    const vol = this.sfxGain;
+    if (!ctx || !this.noiseBuffer || vol <= 0.01) return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -118,7 +231,7 @@ class ArenaAudioEngine {
     filter.Q.value = 1.8;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.28, t + 0.035);
+    gain.gain.linearRampToValueAtTime(0.28 * vol, t + 0.035);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(t);
@@ -130,7 +243,7 @@ class ArenaAudioEngine {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(860, t + 0.02);
     osc.frequency.exponentialRampToValueAtTime(420, t + 0.1);
-    og.gain.setValueAtTime(0.06, t + 0.02);
+    og.gain.setValueAtTime(0.06 * vol, t + 0.02);
     og.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
     osc.connect(og).connect(ctx.destination);
     osc.start(t + 0.02);
@@ -139,7 +252,8 @@ class ArenaAudioEngine {
 
   public rimClank(intensity = 0.9): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const freqs = [395, 678, 1120];
     freqs.forEach((f, idx) => {
@@ -148,7 +262,7 @@ class ArenaAudioEngine {
       osc.type = idx === 0 ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(f, t);
       osc.frequency.exponentialRampToValueAtTime(f * 0.92, t + 0.18);
-      gain.gain.setValueAtTime((0.12 / (idx + 1)) * intensity, t);
+      gain.gain.setValueAtTime((0.12 / (idx + 1)) * intensity * vol, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
       osc.connect(gain).connect(ctx.destination);
       osc.start(t);
@@ -158,14 +272,15 @@ class ArenaAudioEngine {
 
   public backboard(): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(210, t);
     osc.frequency.exponentialRampToValueAtTime(88, t + 0.08);
-    gain.gain.setValueAtTime(0.22, t);
+    gain.gain.setValueAtTime(0.22 * vol, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);
@@ -174,25 +289,27 @@ class ArenaAudioEngine {
 
   public dunkBoom(): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(115, t);
-    osc.frequency.exponentialRampToValueAtTime(36, t + 0.25);
-    gain.gain.setValueAtTime(0.42, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    osc.frequency.setValueAtTime(118, t);
+    osc.frequency.exponentialRampToValueAtTime(34, t + 0.28);
+    gain.gain.setValueAtTime(0.45 * vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.31);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);
-    osc.stop(t + 0.3);
+    osc.stop(t + 0.32);
     this.rimClank(1.1);
     setTimeout(() => this.swish(), 55);
   }
 
   public whistle(): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const lfo = ctx.createOscillator();
@@ -204,8 +321,8 @@ class ArenaAudioEngine {
     lfoGain.gain.setValueAtTime(110, t);
     lfo.connect(lfoGain).connect(osc.frequency);
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.09, t + 0.03);
-    gain.gain.setValueAtTime(0.09, t + 0.22);
+    gain.gain.linearRampToValueAtTime(0.09 * vol, t + 0.03);
+    gain.gain.setValueAtTime(0.09 * vol, t + 0.22);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);
@@ -216,15 +333,16 @@ class ArenaAudioEngine {
 
   public buzzer(): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 620;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, t);
-    master.gain.linearRampToValueAtTime(0.18, t + 0.03);
-    master.gain.setValueAtTime(0.16, t + 0.55);
+    master.gain.linearRampToValueAtTime(0.18 * vol, t + 0.03);
+    master.gain.setValueAtTime(0.16 * vol, t + 0.55);
     master.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
     filter.connect(master).connect(ctx.destination);
     for (const f of [118, 177, 236]) {
@@ -239,35 +357,112 @@ class ArenaAudioEngine {
 
   public crowdCheer(intensity = 0.85): void {
     const ctx = this.ready();
-    if (!ctx || !this.noiseBuffer) return;
+    const vol = Math.max(this.ambientGain, this.sfxGain * 0.7);
+    if (!ctx || !this.noiseBuffer || vol <= 0.01) return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(920, t);
-    filter.frequency.linearRampToValueAtTime(1450, t + 0.35);
+    filter.frequency.linearRampToValueAtTime(1480, t + 0.35);
     filter.frequency.linearRampToValueAtTime(760, t + 1.15);
     filter.Q.value = 0.85;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.2 * intensity, t + 0.16);
+    gain.gain.linearRampToValueAtTime(0.22 * intensity * vol, t + 0.16);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 1.25);
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(t);
     src.stop(t + 1.3);
   }
 
+  public crowdOoooh(): void {
+    const ctx = this.ready();
+    const vol = Math.max(this.ambientGain, this.sfxGain * 0.65);
+    if (!ctx || !this.noiseBuffer || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(620, t);
+    filter.frequency.exponentialRampToValueAtTime(980, t + 0.22);
+    filter.frequency.exponentialRampToValueAtTime(420, t + 0.78);
+    filter.Q.value = 2.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.18 * vol, t + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.82);
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start(t);
+    src.stop(t + 0.86);
+  }
+
+  public organDefense(): void {
+    const ctx = this.ready();
+    const vol = this.ambientGain * 0.85;
+    if (!ctx || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    // Classic arena DE-FENSE bass organ pulse
+    const seq = [
+      { f: 146.83, start: 0, dur: 0.15 },
+      { f: 146.83, start: 0.2, dur: 0.15 },
+      { f: 174.61, start: 0.42, dur: 0.22 },
+      { f: 164.81, start: 0.68, dur: 0.25 },
+    ];
+    for (const note of seq) {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(note.f, t + note.start);
+      filter.type = 'lowpass';
+      filter.frequency.value = 780;
+      gain.gain.setValueAtTime(0.001, t + note.start);
+      gain.gain.linearRampToValueAtTime(0.065 * vol, t + note.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + note.start + note.dur);
+      osc.connect(filter).connect(gain).connect(ctx.destination);
+      osc.start(t + note.start);
+      osc.stop(t + note.start + note.dur + 0.02);
+    }
+  }
+
+  public organFanfare(): void {
+    const ctx = this.ready();
+    const vol = this.ambientGain * 0.8;
+    if (!ctx || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    const chord = [261.63, 329.63, 392.0, 523.25];
+    chord.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const st = t + idx * 0.055;
+      osc.frequency.setValueAtTime(f, st);
+      filter.type = 'lowpass';
+      filter.frequency.value = 1400;
+      gain.gain.setValueAtTime(0.001, st);
+      gain.gain.linearRampToValueAtTime(0.05 * vol, st + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, st + 0.42);
+      osc.connect(filter).connect(gain).connect(ctx.destination);
+      osc.start(st);
+      osc.stop(st + 0.45);
+    });
+  }
+
   public uiClick(): void {
     const ctx = this.ready();
-    if (!ctx) return;
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(640, t);
     osc.frequency.exponentialRampToValueAtTime(420, t + 0.035);
-    gain.gain.setValueAtTime(0.05, t);
+    gain.gain.setValueAtTime(0.05 * vol, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);

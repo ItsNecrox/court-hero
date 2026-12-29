@@ -13,13 +13,17 @@ import {
 import {
   createInitialBall,
   extractStrokeCurve,
+  sampleBouncePassTrajectory,
   sampleTrajectory,
   solveBallisticVelocity,
+  solveBankShotVelocity,
+  solveBouncePassVelocity,
   stepBallPhysics,
   type BallState,
 } from '../engine/physics.ts';
 import type { AimPreview, FloatingCallout } from '../engine/renderer.ts';
 import { CourtStage3D } from '../engine/scene3d.ts';
+import { loadGameSettings, saveGameSettings, triggerHaptic } from '../sim/settings.ts';
 
 const SHOOT_SPOTS: Vec2[] = [
   { x: -5.4, y: 5.1 },
@@ -595,6 +599,676 @@ export function renderTrainingDrillView(
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerup', onUp);
     window.removeEventListener('keydown', onKey);
+    stage.dispose();
+  };
+}
+
+/**
+ * Interactive 60-second 3D Tutorial (4 guided drills: Green Shot, Bounce/Curve Pass, Crossover, Block)
+ * OR Free 3D Shootaround (unlimited no-energy practice with WASD movement, bank shots & green timing).
+ */
+export function renderInteractiveTutorialOrShootaround(
+  root: HTMLElement,
+  career: CareerState,
+  mode: 'tutorial' | 'shootaround',
+  onExit: (toastMsg?: string) => void,
+): () => void {
+  const { team } = getTeamInCareer(career, career.teamId);
+  const settings = loadGameSettings();
+
+  const TUTORIAL_STEPS = [
+    {
+      title: 'Paso 1/4 · Tiro con Release Verde',
+      desc: 'Arrastra desde tu jugador hacia el aro y suelta justo cuando la aguja entre en la zona VERDE del arco.',
+      badge: 'OBJETIVO: ANOTA 1 TIRO',
+    },
+    {
+      title: 'Paso 2/4 · Pase Picado / Con Efecto',
+      desc: 'Arrastra hacia tu compañero (#23) para pasar el balón sorteando al defensor en línea.',
+      badge: 'OBJETIVO: COMPLETA EL PASE',
+    },
+    {
+      title: 'Paso 3/4 · Regate y Crossover',
+      desc: 'Dibuja una ruta por el parqué (o usa W/A/S/D) para botar alrededor del defensor y ganar espacio.',
+      badge: 'OBJETIVO: SUPERA AL DEFENSOR',
+    },
+    {
+      title: 'Paso 4/4 · Tapón Defensivo',
+      desc: 'Desliza hacia ARRIBA (o pulsa ESPACIO) justo cuando el anillo de defensa entre en la zona verde.',
+      badge: 'OBJETIVO: TAPONA LA PENETRACIÓN',
+    },
+  ];
+
+  let stepIdx = 0;
+  let makes = 0;
+  let attempts = 0;
+  let streak = 0;
+  let bestStreak = 0;
+
+  root.innerHTML = `
+    <main class="match-fullscreen">
+      <div class="canvas-container match-fullscreen-stage" id="practice-canvas-wrap"></div>
+      <header class="match-float-top">
+        <div class="scorebug-glass">
+          <span class="team-pill"><span class="dot" style="background:${team.primaryColor}"></span>${mode === 'tutorial' ? 'TUTORIAL 3D' : 'PISTA LIBRE · SHOOTAROUND'}</span>
+          <span class="meta-pill" id="prac-stat">${mode === 'tutorial' ? 'Paso 1 / 4' : '0/0 · Racha 0'}</span>
+        </div>
+        <div class="match-float-actions">
+          ${mode === 'shootaround' ? '<button type="button" id="prac-reset-spot" class="hud-pill-btn">Cambiar Posición</button>' : ''}
+          <button type="button" id="prac-exit" class="hud-pill-btn accent">${mode === 'tutorial' ? 'Saltar Tutorial' : 'Volver al Hub'}</button>
+        </div>
+      </header>
+      <div class="match-float-bottom" id="prac-bottom">
+        <div class="play-banner-glass">
+          <div>
+            <h2 id="prac-title"></h2>
+            <p id="prac-desc"></p>
+          </div>
+          <span class="bonus-tag" id="prac-badge"></span>
+        </div>
+      </div>
+    </main>
+  `;
+
+  const wrap = root.querySelector('#practice-canvas-wrap') as HTMLElement;
+  const statEl = root.querySelector('#prac-stat') as HTMLElement;
+  const titleEl = root.querySelector('#prac-title') as HTMLElement;
+  const descEl = root.querySelector('#prac-desc') as HTMLElement;
+  const badgeEl = root.querySelector('#prac-badge') as HTMLElement;
+  const exitBtn = root.querySelector('#prac-exit') as HTMLButtonElement;
+  const resetSpotBtn = root.querySelector('#prac-reset-spot') as HTMLButtonElement | null;
+
+  const stage = new CourtStage3D(wrap, {
+    homeColor: team.primaryColor,
+    awayColor: team.secondaryColor,
+    homeShort: team.shortName,
+    arenaStyle: 'european',
+    isDerby: false,
+    cameraMode: 'score_hero',
+    graphicsQuality: settings.graphicsQuality,
+  });
+  const canvas = stage.getInputCanvas();
+
+  const camera: Camera25D = { width: 800, height: 500, panX: 0, panY: 0, zoom: 1, shakeX: 0, shakeY: 0 };
+  const toScreen = (pos: Vec3): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const p = stage.projectWorldToScreen(pos.x, pos.y, pos.z);
+      const r = canvas.getBoundingClientRect();
+      return { x: p.x - r.left, y: p.y - r.top };
+    }
+    return projectCourtToScreen(pos, camera);
+  };
+  const toFloor = (pt: Vec2): Vec2 => {
+    if (stage.isWebGLActive()) {
+      const r = canvas.getBoundingClientRect();
+      return stage.screenToCourtFloor(r.left + pt.x, r.top + pt.y);
+    }
+    return screenToCourtFloor(pt.x, pt.y, camera);
+  };
+
+  let actors: CourtActor[] = [];
+  let ball: BallState = createInitialBall('hero', { x: 0, y: 6.4, z: 1.0 });
+  let aim: AimPreview | null = null;
+  let callout: FloatingCallout | null = null;
+  let dragging = false;
+  let strokePts: Vec2[] = [];
+  let strokeFloor: Vec2[] = [];
+  let lastPtr: Vec2 | null = null;
+  let timingElapsed = 0;
+  let driveTarget: Vec2 | null = null;
+  let defenseProgress = 0;
+  let stepResolved = false;
+  let holdTimer = 0;
+  const keysDown = new Set<string>();
+
+  const makeHeroActor = (x: number, y: number, hasBall: boolean): CourtActor => ({
+    id: 'hero',
+    name: career.player.name,
+    number: career.player.number,
+    team: 'offense',
+    isHero: true,
+    pos: { x, y },
+    vel: { x: 0, y: 0 },
+    targetPos: { x, y },
+    z: 0,
+    vz: 0,
+    facing: x >= 0 ? -1 : 1,
+    hasBall,
+    pose: hasBall ? 'dribble' : 'defend',
+    poseTimer: 0,
+    skinTone: career.player.appearance.skinTone,
+    hairColor: career.player.appearance.hairColor,
+    headbandColor: career.visualGear?.headbandColor ?? career.player.appearance.headbandColor,
+    jerseyColor: team.primaryColor,
+    accentColor: team.secondaryColor,
+    shoePrimary: career.signatureShoe?.primaryColor ?? career.visualGear?.shoePrimary,
+    shoeAccent: career.signatureShoe?.accentColor ?? career.visualGear?.shoeAccent,
+    sleeveColor: career.visualGear?.sleeveColor,
+    speed: 4.1,
+    cutDelay: 0,
+    skillRating: career.player.ovr,
+  });
+
+  function setupScenario(): void {
+    stepResolved = false;
+    holdTimer = 0;
+    dragging = false;
+    aim = null;
+    driveTarget = null;
+    defenseProgress = 0;
+
+    if (mode === 'shootaround') {
+      const spot = SHOOT_SPOTS[attempts % SHOOT_SPOTS.length];
+      actors = [makeHeroActor(spot.x, spot.y, true)];
+      ball = createInitialBall('hero', { x: spot.x + 0.32, y: spot.y, z: 1.0 });
+      titleEl.textContent = 'Pista Libre 3D · Sin coste de energía';
+      descEl.textContent =
+        'Muévete con W/A/S/D o dibuja regates por el suelo · Arrastra al aro y suelta en VERDE · Prueba tiros a tablero desde los laterales.';
+      badgeEl.textContent = `Mejor racha: ${bestStreak}`;
+      statEl.textContent = `${makes}/${attempts} · Racha ${streak}`;
+      return;
+    }
+
+    const st = TUTORIAL_STEPS[stepIdx];
+    titleEl.textContent = st.title;
+    descEl.textContent = st.desc;
+    badgeEl.textContent = st.badge;
+    statEl.textContent = `Paso ${stepIdx + 1} / 4`;
+
+    if (stepIdx === 0) {
+      actors = [makeHeroActor(0, 6.2, true)];
+      ball = createInitialBall('hero', { x: 0.32, y: 6.2, z: 1.0 });
+    } else if (stepIdx === 1) {
+      actors = [
+        makeHeroActor(-2.8, 7.6, true),
+        {
+          ...makeHeroActor(2.6, 5.1, false),
+          id: 'mate',
+          name: 'Compañero',
+          number: 23,
+          isHero: false,
+          pose: 'idle',
+        },
+        {
+          ...makeHeroActor(-0.1, 6.4, false),
+          id: 'def',
+          name: 'Defensor',
+          number: 30,
+          team: 'defense',
+          isHero: false,
+          jerseyColor: '#f2efe9',
+          accentColor: '#1e293b',
+          pose: 'defend',
+        },
+      ];
+      ball = createInitialBall('hero', { x: -2.48, y: 7.6, z: 1.0 });
+    } else if (stepIdx === 2) {
+      actors = [
+        makeHeroActor(-1.6, 7.4, true),
+        {
+          ...makeHeroActor(-0.8, 5.8, false),
+          id: 'def',
+          name: 'Defensor',
+          number: 15,
+          team: 'defense',
+          isHero: false,
+          jerseyColor: '#f2efe9',
+          accentColor: '#1e293b',
+          pose: 'defend',
+        },
+      ];
+      ball = createInitialBall('hero', { x: -1.28, y: 7.4, z: 1.0 });
+    } else {
+      actors = [
+        makeHeroActor(0, 3.0, false),
+        {
+          ...makeHeroActor(0.5, 7.5, true),
+          id: 'driver',
+          name: 'Atacante',
+          number: 10,
+          team: 'defense',
+          isHero: false,
+          targetPos: { x: 0, y: 1.85 },
+          jerseyColor: '#f2efe9',
+          accentColor: '#dc2626',
+          pose: 'dribble',
+        },
+      ];
+      ball = createInitialBall('driver', { x: 0.8, y: 7.5, z: 0.8 });
+      audio.organDefense();
+    }
+  }
+
+  function showCallout(title: string, subtitle: string, color: string): void {
+    callout = { text: title, subtext: subtitle, color, age: 0, duration: 1.35 };
+  }
+
+  function completeTutorialStep(msg: string): void {
+    stepResolved = true;
+    holdTimer = 1.25;
+    audio.crowdCheer(0.85);
+    triggerHaptic([20, 25, 25]);
+    showCallout('¡COMPLETADO!', msg, '#27c96d');
+  }
+
+  function getTimingPhase(): number {
+    const cyc = (timingElapsed * 1.35) % 2;
+    return cyc <= 1 ? cyc : 2 - cyc;
+  }
+
+  function computeAim(ptr: Vec2): AimPreview | null {
+    if (stepResolved || (mode === 'tutorial' && stepIdx === 3)) return null;
+    const hero = actors.find((a) => a.isHero);
+    if (!hero || !hero.hasBall) return null;
+    const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.95 };
+    const floorTgt = toFloor(ptr);
+    const rimScr = toScreen(HOOP_POS);
+
+    // Pass target in step 2
+    const mate = actors.find((a) => a.id === 'mate');
+    if (mate && dist2D(floorTgt, mate.pos) < 2.2) {
+      const targetPos: Vec3 = { x: mate.pos.x, y: mate.pos.y, z: 1.3 };
+      const solved = solveBouncePassVelocity(startBall, targetPos);
+      return {
+        kind: 'bounce_pass',
+        points: sampleBouncePassTrajectory(startBall, solved.vel, solved.flightTime, 22),
+        drawnStroke: [...strokePts],
+        targetActorId: mate.id,
+        targetPos: { ...mate.pos },
+        quality: 0.94,
+        label: 'PASE PICADO A COMPAÑERO #23',
+        subLabel: 'Bote limpio por debajo del defensor',
+      };
+    }
+
+    // Shot toward rim
+    const distRim = Math.hypot(ptr.x - rimScr.x, ptr.y - rimScr.y);
+    if (distRim < 165 || floorTgt.y < 3.4) {
+      const isBank = Math.abs(hero.pos.x) > 1.8 && hero.pos.y > 2.2 && hero.pos.y < 6.6;
+      const phase = getTimingPhase();
+      const sweetStart = 0.56;
+      const sweetEnd = 0.88;
+      const inGreen = phase >= sweetStart && phase <= sweetEnd;
+      const solved = isBank
+        ? solveBankShotVelocity(startBall, HOOP_POS, 1.62)
+        : solveBallisticVelocity(startBall, HOOP_POS, 1.9);
+      return {
+        kind: 'shot',
+        points: sampleTrajectory(startBall, solved.vel, solved.flightTime, 20, solved.curveAccel),
+        drawnStroke: [...strokePts],
+        targetPos: { x: HOOP_POS.x, y: HOOP_POS.y },
+        isBankShot: isBank,
+        timingPhase: phase,
+        timingSweetStart: sweetStart,
+        timingSweetEnd: sweetEnd,
+        shotChancePct: inGreen ? 96 : 74,
+        quality: inGreen ? 0.96 : 0.72,
+        label: isBank ? 'TIRO A TABLERO' : 'TIRO EN SUSPENSIÓN',
+        subLabel: inGreen ? '96% ACIERTO · ¡SUELTA EN VERDE!' : 'Espera la aguja en la zona verde',
+      };
+    }
+
+    // Floor dribble / crossover
+    if (dist2D(hero.pos, floorTgt) > 0.8) {
+      const dest: Vec2 = { x: clamp(floorTgt.x, -6.5, 6.5), y: clamp(floorTgt.y, 1.8, 12.2) };
+      const pts: Vec3[] = [];
+      for (let i = 0; i <= 10; i++) {
+        pts.push({ x: lerp(hero.pos.x, dest.x, i / 10), y: lerp(hero.pos.y, dest.y, i / 10), z: 0.14 });
+      }
+      return {
+        kind: 'drive',
+        points: pts,
+        drawnStroke: [...strokePts],
+        targetPos: dest,
+        quality: 0.92,
+        label: 'CROSSOVER / REGATE',
+        subLabel: 'Suelta para botar hacia este punto',
+      };
+    }
+    return null;
+  }
+
+  function triggerDefenseBlock(): void {
+    if (stepResolved || mode !== 'tutorial' || stepIdx !== 3) return;
+    const hero = actors.find((a) => a.isHero);
+    if (!hero) return;
+    hero.pose = 'jump_block';
+    hero.vz = 3.8;
+    if (defenseProgress >= 0.44 && defenseProgress <= 0.86) {
+      audio.dunkBoom();
+      stage.triggerJuice('dunk', { x: hero.pos.x, y: hero.pos.y, z: 2.2 });
+      completeTutorialStep('¡Tapón perfecto! Ya dominas la defensa.');
+    } else {
+      audio.rimClank(0.6);
+      defenseProgress = 0.05;
+      showCallout('CASI · INTÉNTALO DE NUEVO', 'Espera a que el anillo entre en la zona verde', '#f59e0b');
+    }
+  }
+
+  const getCoords = (e: PointerEvent): Vec2 => {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  const onDown = (e: PointerEvent) => {
+    audio.unlock();
+    if (stepResolved) return;
+    if (mode === 'tutorial' && stepIdx === 3) {
+      triggerDefenseBlock();
+      return;
+    }
+    if (ball.mode !== 'held') return;
+    dragging = true;
+    timingElapsed = 0;
+    const pt = getCoords(e);
+    lastPtr = pt;
+    strokePts = [pt];
+    strokeFloor = [toFloor(pt)];
+    aim = computeAim(pt);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (!dragging) return;
+    const pt = getCoords(e);
+    lastPtr = pt;
+    strokePts.push(pt);
+    strokeFloor.push(toFloor(pt));
+    aim = computeAim(pt);
+  };
+
+  const onUp = (e: PointerEvent) => {
+    if (!dragging) return;
+    dragging = false;
+    const pt = getCoords(e);
+    lastPtr = null;
+    const chosen = computeAim(pt);
+    aim = null;
+    strokePts = [];
+    strokeFloor = [];
+    if (!chosen) return;
+
+    const hero = actors.find((a) => a.isHero)!;
+    const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 2.0 };
+
+    if (chosen.kind === 'drive' && chosen.targetPos) {
+      driveTarget = { x: chosen.targetPos.x, y: chosen.targetPos.y };
+      audio.squeak();
+      audio.bounce(0.75);
+      stage.triggerJuice('crossover', { x: hero.pos.x, y: hero.pos.y, z: 0.1 });
+      if (mode === 'tutorial' && stepIdx === 2) {
+        completeTutorialStep('¡Crossover limpio! Puedes combinar regates y tiros.');
+      }
+      return;
+    }
+
+    if (chosen.kind === 'bounce_pass' && chosen.targetActorId) {
+      const mate = actors.find((a) => a.id === chosen.targetActorId)!;
+      const solved = solveBouncePassVelocity(startBall, { x: mate.pos.x, y: mate.pos.y, z: 1.3 });
+      hero.hasBall = false;
+      hero.pose = 'pass';
+      hero.poseTimer = 0.5;
+      ball.mode = 'bounce_pass';
+      ball.holderId = null;
+      ball.targetActorId = mate.id;
+      ball.pos = { ...startBall };
+      ball.vel = solved.vel;
+      ball.flightElapsed = 0;
+      ball.flightDuration = solved.flightTime;
+      ball.bouncedOnFloor = false;
+      audio.pass();
+      return;
+    }
+
+    if (chosen.kind === 'shot') {
+      const inGreen =
+        typeof chosen.timingPhase === 'number' &&
+        chosen.timingPhase >= (chosen.timingSweetStart ?? 0.56) &&
+        chosen.timingPhase <= (chosen.timingSweetEnd ?? 0.88);
+      const jitter = inGreen ? 0.03 : 0.16;
+      const target: Vec3 = {
+        x: HOOP_POS.x + (Math.random() * 2 - 1) * jitter,
+        y: HOOP_POS.y + (Math.random() * 2 - 1) * jitter * 0.8,
+        z: HOOP_POS.z,
+      };
+      const solved = chosen.isBankShot
+        ? solveBankShotVelocity(startBall, target, 1.62)
+        : solveBallisticVelocity(startBall, target, 1.9);
+      hero.hasBall = false;
+      hero.pose = 'shoot';
+      hero.poseTimer = 0.7;
+      hero.vz = 2.95;
+      attempts += 1;
+      if (inGreen) {
+        audio.greenRelease();
+        stage.setShotTrailAccent('green');
+        showCallout('¡RELEASE VERDE!', 'Timing perfecto', '#27c96d');
+      } else {
+        stage.setShotTrailAccent('normal');
+      }
+      ball.mode = 'shot';
+      ball.holderId = null;
+      ball.pos = { ...startBall };
+      ball.vel = solved.vel;
+      ball.curveAccel = solved.curveAccel;
+      ball.flightElapsed = 0;
+      ball.flightDuration = solved.flightTime;
+      ball.scored = false;
+      ball.missed = false;
+      ball.swish = false;
+      ball.touchedRim = false;
+      ball.touchedBackboard = false;
+      audio.pass();
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    keysDown.add(e.code);
+    if (e.code === 'Space' && mode === 'tutorial' && stepIdx === 3) {
+      e.preventDefault();
+      triggerDefenseBlock();
+    }
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    keysDown.delete(e.code);
+  };
+
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  resetSpotBtn?.addEventListener('click', () => {
+    attempts += 1;
+    setupScenario();
+  });
+  exitBtn.addEventListener('click', () => {
+    audio.uiClick();
+    if (mode === 'tutorial') saveGameSettings({ tutorialCompleted: true });
+    onExit(mode === 'tutorial' ? 'Tutorial cerrado · Puedes repetirlo cuando quieras desde el Hub.' : undefined);
+  });
+
+  let alive = true;
+  let rafId = 0;
+  let lastNow = performance.now();
+  let t = 0;
+
+  function frame(now: number): void {
+    if (!alive) return;
+    const dt = clamp((now - lastNow) / 1000, 0.001, 0.05);
+    lastNow = now;
+    t += dt;
+
+    const r = wrap.getBoundingClientRect();
+    camera.width = Math.max(320, Math.round(r.width));
+    camera.height = Math.max(240, Math.round(r.height));
+
+    if (dragging && lastPtr && !stepResolved) {
+      timingElapsed += dt;
+      aim = computeAim(lastPtr);
+    }
+
+    if (callout) {
+      callout.age += dt;
+      if (callout.age >= callout.duration) callout = null;
+    }
+
+    const hero = actors.find((a) => a.isHero);
+
+    if (stepResolved) {
+      holdTimer -= dt;
+      stepBallPhysics(ball, dt);
+      if (holdTimer <= 0) {
+        if (mode === 'tutorial') {
+          stepIdx += 1;
+          if (stepIdx >= TUTORIAL_STEPS.length) {
+            saveGameSettings({ tutorialCompleted: true });
+            alive = false;
+            stage.dispose();
+            onExit('¡Tutorial 3D completado! Ya dominas todos los controles pro.');
+            return;
+          }
+          setupScenario();
+        } else {
+          setupScenario();
+        }
+      }
+    } else if (mode === 'tutorial' && stepIdx === 3) {
+      const drv = actors.find((a) => a.id === 'driver');
+      if (drv) {
+        defenseProgress += dt * 0.44;
+        drv.pos.y = lerp(7.5, 1.9, clamp(defenseProgress, 0, 1));
+        ball.pos = { x: drv.pos.x + 0.28, y: drv.pos.y, z: 0.35 + Math.abs(Math.sin(t * 9)) * 0.65 };
+        if (defenseProgress >= 1.0) {
+          defenseProgress = 0;
+          drv.pos.y = 7.5;
+        }
+      }
+    } else if (hero) {
+      const prevX = hero.pos.x;
+      const prevY = hero.pos.y;
+      if (ball.mode === 'held' && !dragging) {
+        const kx = (keysDown.has('KeyD') || keysDown.has('ArrowRight') ? 1 : 0) - (keysDown.has('KeyA') || keysDown.has('ArrowLeft') ? 1 : 0);
+        const ky = (keysDown.has('KeyS') || keysDown.has('ArrowDown') ? 1 : 0) - (keysDown.has('KeyW') || keysDown.has('ArrowUp') ? 1 : 0);
+        if (kx !== 0 || ky !== 0) {
+          driveTarget = null;
+          const len = Math.hypot(kx, ky);
+          hero.pos.x = clamp(hero.pos.x + (kx / len) * 4.4 * dt, -6.5, 6.5);
+          hero.pos.y = clamp(hero.pos.y + (ky / len) * 4.4 * dt, 1.6, 12.4);
+          hero.pose = 'dribble';
+          if (mode === 'tutorial' && stepIdx === 2 && dist2D(hero.pos, { x: -1.6, y: 7.4 }) > 1.8) {
+            completeTutorialStep('¡Dominas el movimiento libre!');
+          }
+        } else if (driveTarget) {
+          const d = dist2D(hero.pos, driveTarget);
+          if (d < 0.2) driveTarget = null;
+          else {
+            hero.pos.x += ((driveTarget.x - hero.pos.x) / d) * Math.min(d, 4.6 * dt);
+            hero.pos.y += ((driveTarget.y - hero.pos.y) / d) * Math.min(d, 4.6 * dt);
+            hero.pose = 'dribble';
+          }
+        }
+      }
+      hero.vel = { x: (hero.pos.x - prevX) / dt, y: (hero.pos.y - prevY) / dt };
+
+      if (ball.mode === 'held') {
+        ball.pos = { x: hero.pos.x + hero.facing * 0.34, y: hero.pos.y + 0.08, z: 0.2 + Math.abs(Math.sin(t * 7)) * 0.8 };
+      } else {
+        stepBallPhysics(ball, dt, {
+          onSwish: () => {
+            audio.swish();
+            stage.triggerJuice('green_swish', { x: HOOP_POS.x, y: HOOP_POS.y, z: HOOP_POS.z });
+          },
+          onScoreRim: () => audio.rimClank(0.6),
+          onRimBounce: () => audio.rimClank(0.85),
+          onBackboard: () => audio.backboard(),
+          onFloorBounce: () => audio.bounce(0.6),
+        });
+        if (ball.mode === 'bounce_pass' && ball.flightElapsed >= ball.flightDuration * 0.9) {
+          ball.mode = 'held';
+          completeTutorialStep('¡Pase picado completado con éxito!');
+        } else if (ball.scored) {
+          makes += 1;
+          streak += 1;
+          bestStreak = Math.max(bestStreak, streak);
+          if (mode === 'tutorial' && stepIdx === 0) {
+            completeTutorialStep('¡Canasta! Pasamos al pase picado.');
+          } else {
+            stepResolved = true;
+            holdTimer = 0.95;
+            showCallout(ball.swish ? '¡SWISH!' : '¡CANASTA!', `Racha: ${streak}`, '#27c96d');
+            statEl.textContent = `${makes}/${attempts} · Racha ${streak}`;
+            badgeEl.textContent = `Mejor racha: ${bestStreak}`;
+          }
+        } else if (ball.missed && ball.flightElapsed > ball.flightDuration + 0.45) {
+          streak = 0;
+          stepResolved = true;
+          holdTimer = 0.8;
+          showCallout('FALLO · PRUEBA EN VERDE', 'Suelta la aguja en la zona verde', '#f59e0b');
+          statEl.textContent = `${makes}/${attempts} · Racha ${streak}`;
+        }
+      }
+    }
+
+    for (const a of actors) {
+      if (a.z > 0 || a.vz !== 0) {
+        a.z += a.vz * dt;
+        a.vz -= 9.81 * dt;
+        if (a.z <= 0) {
+          a.z = 0;
+          a.vz = 0;
+        }
+      }
+    }
+
+    stage.render(
+      {
+        time: t,
+        actors,
+        ball,
+        aim,
+        callout,
+        crowdExcitement: 0.25,
+        onFireStreak: streak >= 3 ? 2 : 0,
+        homeColor: team.primaryColor,
+        awayColor: team.secondaryColor,
+        arenaName: mode === 'tutorial' ? 'ACADEMIA COURT HERO' : 'PISTA LIBRE 3D',
+        homeShort: team.shortName,
+        awayShort: 'LAB',
+        homeScore: makes,
+        awayScore: attempts,
+        quarter: 1,
+        shotClock: 24,
+        camera,
+        arenaStyle: 'european',
+        isDerby: false,
+        defenseTimingWindow:
+          mode === 'tutorial' && stepIdx === 3 && !stepResolved
+            ? {
+                active: true,
+                progress: defenseProgress,
+                sweetStart: 0.44,
+                sweetEnd: 0.86,
+                targetPos: actors.find((a) => a.id === 'driver')?.pos ?? { x: 0, y: 2.5 },
+              }
+            : null,
+      },
+      { isAiming: dragging && !stepResolved, dt },
+    );
+
+    rafId = requestAnimationFrame(frame);
+  }
+
+  setupScenario();
+  rafId = requestAnimationFrame(frame);
+
+  return () => {
+    alive = false;
+    cancelAnimationFrame(rafId);
+    canvas.removeEventListener('pointerdown', onDown);
+    canvas.removeEventListener('pointermove', onMove);
+    canvas.removeEventListener('pointerup', onUp);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
     stage.dispose();
   };
 }

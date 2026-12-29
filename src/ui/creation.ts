@@ -186,6 +186,17 @@ export function renderCreationScreen(
           </div>
 
           <div class="field">
+            <label>Arquetipos Pro (selección rápida)</label>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;" id="archetype-presets">
+              <button type="button" class="btn btn-ghost arch-preset-btn" data-pos="PG" data-num="7" data-band="#f4efe6" style="font-size:0.76rem;padding:0.35rem 0.65rem;">🎯 Base Generacional (PG)</button>
+              <button type="button" class="btn btn-ghost arch-preset-btn" data-pos="SG" data-num="30" data-band="#e6b325" style="font-size:0.76rem;padding:0.35rem 0.65rem;">🔥 Francotirador 6,75 (SG)</button>
+              <button type="button" class="btn btn-ghost arch-preset-btn" data-pos="SF" data-num="23" data-band="#141821" style="font-size:0.76rem;padding:0.35rem 0.65rem;">⚡ Slasher Explosivo (SF)</button>
+              <button type="button" class="btn btn-ghost arch-preset-btn" data-pos="PF" data-num="34" data-band="none" style="font-size:0.76rem;padding:0.35rem 0.65rem;">🛡️ 3&amp;D Total (PF)</button>
+              <button type="button" class="btn btn-ghost arch-preset-btn" data-pos="C" data-num="15" data-band="none" style="font-size:0.76rem;padding:0.35rem 0.65rem;">🏛️ Pívot Dominante (C)</button>
+            </div>
+          </div>
+
+          <div class="field">
             <label>Posición en pista</label>
             <div class="position-grid" id="pos-selector">
               ${(['PG', 'SG', 'SF', 'PF', 'C'] as Position[])
@@ -447,6 +458,24 @@ export function renderCreationScreen(
       customPrimaryColor,
       customSecondaryColor,
       startingTeamId: selectedTeamId,
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('.arch-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.uiClick();
+      const pos = btn.dataset.pos as Position;
+      selectedPos = pos;
+      if (btn.dataset.num) numInput.value = btn.dataset.num;
+      appearance.headbandColor = btn.dataset.band === 'none' ? null : (btn.dataset.band ?? null);
+      root.querySelectorAll<HTMLButtonElement>('.pos-btn').forEach((pb) => {
+        pb.classList.toggle('active', pb.dataset.pos === pos);
+      });
+      root.querySelectorAll<HTMLButtonElement>('.arch-preset-btn').forEach((ab) => {
+        ab.style.borderColor = ab === btn ? 'var(--accent-gold)' : '';
+        ab.style.color = ab === btn ? 'var(--accent-gold)' : '';
+      });
+      updateMeta();
     });
   });
 

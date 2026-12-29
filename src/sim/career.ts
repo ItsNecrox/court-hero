@@ -52,6 +52,12 @@ import {
   relocateHomeValue,
   simulateAiMarketMoves,
 } from './v5Systems.ts';
+import {
+  getActiveNemesisForOpponent,
+  getMentorTrainingMultiplier,
+  recordSeasonAwardsGala,
+  syncLegacyMilestones,
+} from './v6Systems.ts';
 
 export const CAREER_SCHEMA_VERSION = 5;
 
@@ -1114,10 +1120,14 @@ export function applyMatchResult(
     }
 
     const fanSponsor = Math.round((career.player.relationships.fans / 100) * league.baseSalary * 0.25);
+    const shoeRoyalty = career.signatureShoe ? career.signatureShoe.royaltyPerGame : 0;
+    if (career.signatureShoe) {
+      career.signatureShoe.pairsSold += Math.round(140 + box.points * 18 + (won ? 220 : 60));
+    }
     paycheck.grossSalary = career.player.salaryPerGame;
     paycheck.winBonus = won ? career.player.winBonus : 0;
     paycheck.pointBonus = box.points * (career.player.pointBonus ?? 6);
-    paycheck.sponsorBonus = activeSponsorCash + fanSponsor + passive.incomePerGame;
+    paycheck.sponsorBonus = activeSponsorCash + fanSponsor + passive.incomePerGame + shoeRoyalty;
     paycheck.investmentDividends = invDividends;
 
     const grossTotal =
@@ -1131,15 +1141,18 @@ export function applyMatchResult(
     paycheck.netEarned = Math.max(50, grossTotal - paycheck.agentFee - paycheck.taxes);
     career.player.money += paycheck.netEarned;
 
-    // Followers growth
+    // Followers growth (double hype when defeating your personal Nemesis rival!)
     const isDerby = fixture.isDerby ?? isDerbyMatchup(career, fixture.homeTeamId, fixture.awayTeamId);
+    const oppIdForRival = isHome ? fixture.awayTeamId : fixture.homeTeamId;
+    const nemesisMatchup = getActiveNemesisForOpponent(career, oppIdForRival);
     const followerGain = Math.round(
       (box.points * 24 +
         box.assists * 30 +
         stars * 140 +
         (clutchMade ? 450 : 0) +
         (won ? 180 : 40) +
-        (isDerby && won ? 750 : 0)) *
+        (isDerby && won ? 750 : 0) +
+        (nemesisMatchup && won ? 900 : 0)) *
         league.tier,
     );
     career.player.followers += followerGain;
@@ -1150,7 +1163,7 @@ export function applyMatchResult(
     rel.coach = clamp(rel.coach + ratingDelta + (won ? 3 : -2) - (box.fouls >= league.foulLimit ? 4 : 0), 5, 100);
     rel.teammates = clamp(rel.teammates + Math.round(box.assists * 1.4) + (won ? 2 : -1) - box.turnovers, 5, 100);
     rel.fans = clamp(
-      rel.fans + Math.round((box.points - 10) * 0.45) + stars * 2 + (won ? (isDerby ? 6 : 3) : -2),
+      rel.fans + Math.round((box.points - 10) * 0.45) + stars * 2 + (won ? (isDerby || nemesisMatchup ? 6 : 3) : -2),
       5,
       100,
     );
@@ -1212,6 +1225,20 @@ export function applyMatchResult(
       stars,
     });
     career.recentMatches = career.recentMatches.slice(0, 8);
+
+    const rg = career.recentGames ?? [];
+    rg.push({
+      round: fixture.round,
+      season: career.season,
+      points: box.points,
+      assists: box.assists,
+      rebounds: box.rebounds,
+      rating: box.rating,
+      won,
+      opponentShort: oppTeam.shortName,
+    });
+    career.recentGames = rg.slice(-10);
+    syncLegacyMilestones(career);
 
     // Publish authentic reactive CourtFeed posts!
     const roundLabel = fixture.isPlayoff ? `PO ${fixture.playoffStage}` : `T${career.season} · J${fixture.round}`;
@@ -1394,7 +1421,9 @@ export function applyMatchResult(
         teamName: team.name,
       });
     }
+    recordSeasonAwardsGala(career);
     checkJerseyRetirement(career);
+    syncLegacyMilestones(career);
     career.pendingEvent = null;
     career.pendingSpecialEvent = null;
     career.pendingPressConference = null;
@@ -1467,7 +1496,8 @@ export function trainSkill(career: CareerState, skill: SkillKey, drillBonus = 0)
     return { gained: 0, message: 'Estás demasiado cansado para entrenar. Toma una bebida isotónica o descansa.' };
   }
   const current = career.player.skills[skill];
-  const totalGain = clamp(1 + drillBonus, 1, 4);
+  const mentorMult = getMentorTrainingMultiplier(career, skill);
+  const totalGain = clamp(Math.round((1 + drillBonus) * mentorMult), 1, 6);
 
   career.player.skills[skill] = clamp(current + totalGain, 1, 99);
   career.player.energy = clamp(career.player.energy - 14, 10, 100);
@@ -1476,7 +1506,8 @@ export function trainSkill(career: CareerState, skill: SkillKey, drillBonus = 0)
   const { team } = getTeamInCareer(career, career.teamId);
   career.player.role = determineRole(career.player.relationships.coach, career.player.ovr, team.rating);
   career.trainedThisRound = true;
-  return { gained: totalGain, message: `+${totalGain} en entrenamiento completado.` };
+  const mentorNote = mentorMult > 1.2 ? ' (Bono Mentor x1,5)' : mentorMult > 1 ? ' (Bono Mentor)' : '';
+  return { gained: totalGain, message: `+${totalGain} en entrenamiento completado${mentorNote}.` };
 }
 
 export function restPlayer(career: CareerState): { recovered: number } {

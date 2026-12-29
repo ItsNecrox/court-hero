@@ -407,4 +407,123 @@ describe('Career RPG & Live Match Simulation (v4 Global + Hometown Club)', () =>
     expect(v5.runPostRetirementAction(career, 'sim_season').ok).toBe(true);
     expect(career.postRetirement?.season).toBe(2);
   });
+
+  it('supports Dynamic GOAT Ranking, Veteran Mentors, Nemesis Rivalries, Season Awards, Signature Shoe & JSON Export/Import', async () => {
+    const v6 = await import('../sim/v6Systems.ts');
+    const storage = await import('../sim/storage.ts');
+    const settings = await import('../sim/settings.ts');
+
+    const career = createNewCareer({
+      name: 'Lucas Estelar',
+      number: 11,
+      position: 'PG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: '#f4efe6', shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Valencia',
+      startStage: 'pro',
+    });
+
+    // Dynamic GOAT Ranking (Fan vs Media + HoF %)
+    const goat = v6.getDynamicGoatRanking(career);
+    expect(goat.entries.some((e) => e.isHero)).toBe(true);
+    expect(goat.heroFanRank).toBeGreaterThanOrEqual(1);
+    expect(goat.hofProbabilityPct).toBeGreaterThanOrEqual(4);
+
+    // Veteran Mentor selection & 1.5x XP multiplier
+    const mentors = v6.getAvailableMentors(career);
+    expect(mentors.length).toBeGreaterThan(0);
+    const chosen = mentors[0];
+    expect(v6.selectVeteranMentor(career, chosen.id).ok).toBe(true);
+    expect(v6.getMentorTrainingMultiplier(career, chosen.specialty)).toBe(1.5);
+
+    // Nemesis Rivalries & Season Awards Race
+    const nemeses = v6.getLeagueNemesisList(career);
+    expect(nemeses.length).toBeGreaterThan(0);
+    expect(v6.getActiveNemesisForOpponent(career, nemeses[0].teamId)?.id).toBe(nemeses[0].id);
+
+    const awards = v6.getSeasonAwardsRace(career);
+    expect(awards.map((a) => a.award)).toEqual(['MVP', 'DPOY', 'ROY', '6MOTY']);
+
+    // Signature Shoe creation & 3D gear sync
+    career.player.ovr = 78;
+    const shoeRes = v6.createSignatureShoe(career, {
+      name: 'Estelar Air 1',
+      brand: 'AeroKicks',
+      primaryColor: '#111827',
+      accentColor: '#e6b325',
+    });
+    expect(shoeRes.ok).toBe(true);
+    expect(career.signatureShoe?.name).toBe('Estelar Air 1');
+    expect(career.visualGear?.shoePrimary).toBe('#111827');
+
+    // JSON export/import round-trip
+    const exported = storage.exportCareerJson(career);
+    const imported = storage.importCareerJson(exported);
+    expect(imported.ok).toBe(true);
+    expect(imported.career?.player.name).toBe('Lucas Estelar');
+    expect(imported.career?.signatureShoe?.name).toBe('Estelar Air 1');
+
+    // Difficulty modifiers check
+    expect(settings.getDifficultyModifiers('arcade').sweetWindowScale).toBeGreaterThan(1);
+    expect(settings.getDifficultyModifiers('hall_of_fame').sweetWindowScale).toBeLessThan(1);
+  });
+
+  it('appends playable Overtime sudden-death play when regulation ends tied', async () => {
+    const matchSim = await import('../sim/match.ts');
+    const career = createNewCareer({
+      name: 'Clutch Hero',
+      number: 7,
+      position: 'SG',
+      appearance: { skinTone: '#e0a97f', hairColor: '#181617', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Madrid',
+      startStage: 'pro',
+    });
+    const league = getActiveLeague(career);
+    const fixture = getNextFixtureForPlayer(career)!;
+    const home = league.teams.find((t) => t.id === fixture.homeTeamId)!;
+    const away = league.teams.find((t) => t.id === fixture.awayTeamId)!;
+    const live = matchSim.createLiveMatch({
+      fixture,
+      homeTeam: home,
+      awayTeam: away,
+      playerTeamId: career.teamId,
+      player: career.player,
+      roster: career.roster,
+      league,
+      attitude: 'balanced',
+      seedOffset: 1,
+    });
+
+    // Jump to final regulation play with tied score
+    live.currentPlayIndex = live.plays.length - 1;
+    live.homeScore = 78;
+    live.awayScore = 78;
+    matchSim.recordPlayOutcome(
+      live,
+      {
+        success: false,
+        pointsScored: 0,
+        heroScored: false,
+        heroAssisted: false,
+        heroSteal: false,
+        heroBlock: false,
+        heroRebound: false,
+        turnover: false,
+        swish: false,
+        dunk: false,
+        threePointer: false,
+        freeThrow: false,
+        summary: 'Fallo al límite',
+        ratingDelta: -0.2,
+        bonusAchieved: false,
+      },
+      career.player,
+    );
+
+    expect(live.finished).toBe(false);
+    expect(live.overtimeCount).toBe(1);
+    expect(live.plays.length).toBe(7);
+    expect(live.plays[6].quarter).toBe(5);
+  });
 });
