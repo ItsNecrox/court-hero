@@ -381,7 +381,7 @@ export function renderCareerHub(
           </div>
 
           <div style="position:relative;width:236px;height:186px;border-radius:14px;overflow:hidden;border:1px solid rgba(255,140,48,0.45);background:radial-gradient(circle at 50% 25%, rgba(255,140,48,0.2), rgba(5,8,15,0.96));box-shadow:0 16px 40px rgba(0,0,0,0.6);flex-shrink:0;">
-            <div id="hub-3d-player-stage" style="position:absolute;inset:0;"></div>
+            <div id="hub-3d-player-stage" style="position:absolute;inset:0;width:100%;height:100%;"></div>
             <span style="position:absolute;top:0.45rem;left:0.55rem;z-index:5;font-size:0.64rem;font-weight:800;letter-spacing:0.08em;padding:0.14rem 0.44rem;border-radius:999px;background:rgba(6,10,18,0.82);border:1px solid rgba(251,191,36,0.55);color:#fde68a;pointer-events:none;">● 3D EN VIVO</span>
           </div>
 

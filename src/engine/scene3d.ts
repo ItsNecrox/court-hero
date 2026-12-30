@@ -83,6 +83,8 @@ export class CourtStage3D {
   private floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
   private fallbackMode = false;
+  private isSoftwareGL = false;
+  private cameraSnapped = false;
   private cameraMode: CameraMode3D;
   private arenaStyle: ArenaStyle;
   private isDerby: boolean;
@@ -187,7 +189,9 @@ export class CourtStage3D {
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     container.innerHTML = '';
-    container.style.position = 'relative';
+    if (!container.style.position || container.style.position === 'static') {
+      container.style.position = 'relative';
+    }
 
     const glCanvas = document.createElement('canvas');
     glCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;';
@@ -205,12 +209,31 @@ export class CourtStage3D {
         powerPreference: 'high-performance',
         alpha: false,
       });
-      const maxDpr = this.graphicsQuality === 'high' ? 2 : this.graphicsQuality === 'medium' ? 1.5 : 1;
+
+      // Detect software WebGL (SwiftShader / llvmpipe) upfront so CPU renderers stay responsive!
+      try {
+        const gl = renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const glName = String(
+          (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '',
+        );
+        this.isSoftwareGL = /swiftshader|llvmpipe|software|basic render/i.test(glName);
+      } catch {
+        this.isSoftwareGL = false;
+      }
+
+      const maxDpr = this.isSoftwareGL
+        ? 1
+        : this.graphicsQuality === 'high'
+          ? 2
+          : this.graphicsQuality === 'medium'
+            ? 1.5
+            : 1;
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
       renderer.shadowMap.enabled = true;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = this.isSoftwareGL ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 0.96;
+      renderer.toneMappingExposure = 0.98;
 
       this.webglCanvas = glCanvas;
       this.renderer = renderer;
@@ -359,6 +382,8 @@ export class CourtStage3D {
     const scene = new THREE.Scene();
     const isGym = options.arenaStyle === 'neighborhood';
     const isNba = options.arenaStyle === 'nba';
+    const isShowcase = options.cameraMode === 'hub_showcase' || options.cameraMode === 'preview';
+    const isSoftwareGL = this.isSoftwareGL;
 
     // Deep dramatic MSG / Crypto.com Arena theater atmosphere so the lit court pops cinematically!
     const bgHex = isGym ? 0x0d1017 : isNba ? 0x04060b : 0x060912;
@@ -366,20 +391,20 @@ export class CourtStage3D {
     scene.fog = new THREE.FogExp2(bgHex, isGym ? 0.014 : 0.0155);
     this.scene = scene;
 
-    // Wide cinematic broadcast lens (45° FOV frames full 5v5 players, floor reflections & hoop cleanly!)
-    const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.25, 115);
+    // Wide cinematic broadcast lens (46° FOV frames full 5v5 players, floor reflections & hoop cleanly!)
+    const camera = new THREE.PerspectiveCamera(isShowcase ? 34 : 46, 16 / 9, 0.25, 115);
     camera.position.copy(this.camPos);
     camera.lookAt(this.camLook);
     this.camera = camera;
 
     // 1. Studio Arena IBL Environment Map for realistic clearcoat parquet, leather & skin highlights!
-    if (this.renderer) {
+    if (this.renderer && !isShowcase) {
       try {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
         const roomEnv = new RoomEnvironment();
         this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
         scene.environment = this.envRenderTarget.texture;
-        scene.environmentIntensity = 0.36;
+        scene.environmentIntensity = 0.38;
         roomEnv.dispose();
         pmrem.dispose();
       } catch {
@@ -391,14 +416,17 @@ export class CourtStage3D {
     const hemi = new THREE.HemisphereLight(
       isGym ? 0xfff0d6 : 0xd6e6ff,
       isGym ? 0x221a12 : 0x14100d,
-      isGym ? 0.42 : 0.36,
+      isShowcase ? 0.62 : isGym ? 0.44 : 0.38,
     );
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6ea, isNba ? 1.78 : 1.62);
+    const keyLight = new THREE.DirectionalLight(
+      0xfff6ea,
+      isShowcase ? 2.15 : (isNba ? 1.78 : 1.62) + (isSoftwareGL ? 0.38 : 0),
+    );
     keyLight.position.set(5.5, 17.5, 10.5);
     keyLight.castShadow = true;
-    const shadowRes = this.graphicsQuality === 'high' ? 2048 : 1024;
+    const shadowRes = isSoftwareGL || isShowcase ? 512 : this.graphicsQuality === 'high' ? 2048 : 1024;
     keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 42;
@@ -410,25 +438,27 @@ export class CourtStage3D {
     keyLight.shadow.normalBias = 0.022;
     scene.add(keyLight);
 
-    // Focused overhead arena theater spotlights sculpting specular sheen across the lacquered maple!
-    const courtSpot1 = new THREE.SpotLight(0xfff4e0, isNba ? 24 : 18, 34, Math.PI / 3.4, 0.65, 1.4);
-    courtSpot1.position.set(-4.2, 13.0, 5.2);
-    courtSpot1.target.position.set(0, 0, 4.5);
-    scene.add(courtSpot1);
-    scene.add(courtSpot1.target);
+    // Focused overhead arena theater spotlights sculpting specular sheen across the lacquered maple (hardware GPUs)
+    if (!isSoftwareGL && !isShowcase) {
+      const courtSpot1 = new THREE.SpotLight(0xfff4e0, isNba ? 24 : 18, 34, Math.PI / 3.4, 0.65, 1.4);
+      courtSpot1.position.set(-4.2, 13.0, 5.2);
+      courtSpot1.target.position.set(0, 0, 4.5);
+      scene.add(courtSpot1);
+      scene.add(courtSpot1.target);
 
-    const courtSpot2 = new THREE.SpotLight(0xeef5ff, isNba ? 20 : 15, 34, Math.PI / 3.4, 0.65, 1.4);
-    courtSpot2.position.set(4.5, 13.0, 6.8);
-    courtSpot2.target.position.set(0, 0, 5.2);
-    scene.add(courtSpot2);
-    scene.add(courtSpot2.target);
+      const courtSpot2 = new THREE.SpotLight(0xeef5ff, isNba ? 20 : 15, 34, Math.PI / 3.4, 0.65, 1.4);
+      courtSpot2.position.set(4.5, 13.0, 6.8);
+      courtSpot2.target.position.set(0, 0, 5.2);
+      scene.add(courtSpot2);
+      scene.add(courtSpot2.target);
+    }
 
     // Crisp rim back-light + warm opposite fill light for broadcast 3D player pop
-    const rimBackLight = new THREE.DirectionalLight(0xbad6ff, 0.72);
+    const rimBackLight = new THREE.DirectionalLight(0xbad6ff, isShowcase ? 1.05 : 0.72);
     rimBackLight.position.set(-4, 8.8, -9.5);
     scene.add(rimBackLight);
 
-    const fillLight = new THREE.DirectionalLight(0xffe8cc, 0.42);
+    const fillLight = new THREE.DirectionalLight(0xffe8cc, isShowcase ? 0.65 : 0.42);
     fillLight.position.set(-7.5, 9.5, 11.5);
     scene.add(fillLight);
 
@@ -441,24 +471,9 @@ export class CourtStage3D {
     });
     this.courtKey = `${options.homeColor}|${options.awayColor}|${options.homeShort}|${options.arenaStyle}`;
 
-    // Detect software WebGL (e.g. SwiftShader/llvmpipe) so we keep frame times snappy on every device
-    let isSoftwareGL = false;
-    if (this.renderer) {
-      try {
-        const gl = this.renderer.getContext();
-        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-        const glName = String(
-          (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '',
-        );
-        isSoftwareGL = /swiftshader|llvmpipe|software|basic render/i.test(glName);
-      } catch {
-        isSoftwareGL = false;
-      }
-    }
-
-    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (512px on Hardware High!)
-    if (this.graphicsQuality !== 'performance') {
-      const refRes = this.graphicsQuality === 'high' && !isSoftwareGL ? 512 : 256;
+    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (hardware GPUs!)
+    if (this.graphicsQuality !== 'performance' && !isSoftwareGL && !isShowcase) {
+      const refRes = this.graphicsQuality === 'high' ? 512 : 256;
       const reflectorGeo = new THREE.PlaneGeometry(19, 18);
       const reflector = new Reflector(reflectorGeo, {
         clipBias: 0.003,
@@ -474,7 +489,7 @@ export class CourtStage3D {
     }
 
     // Selective Broadcast Post-Processing (Half-Res UnrealBloomPass for LEDs, spotlights, shot clock & VFX on hardware GPUs!)
-    if (this.renderer && this.graphicsQuality === 'high' && !isSoftwareGL) {
+    if (this.renderer && this.graphicsQuality === 'high' && !isSoftwareGL && !isShowcase) {
       try {
         // Cap DPR to 1.5 when post-processing is active so 4K/Retina laptops stay locked at 60 FPS
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -495,19 +510,20 @@ export class CourtStage3D {
       }
     }
 
+    const useReflectorBlend = Boolean(this.floorReflector);
     const courtGeo = new THREE.PlaneGeometry(19, 18);
     const courtMat = new THREE.MeshPhysicalMaterial({
       map,
       roughnessMap,
       bumpMap,
       bumpScale: 0.005,
-      roughness: isGym ? 0.42 : 0.34,
+      roughness: isGym ? 0.42 : 0.32,
       metalness: 0.03,
-      clearcoat: isGym ? 0.65 : 0.92,
+      clearcoat: isGym ? 0.65 : 0.94,
       clearcoatRoughness: isGym ? 0.22 : 0.12,
-      envMapIntensity: isGym ? 0.45 : 0.68,
-      transparent: this.graphicsQuality !== 'performance',
-      opacity: this.graphicsQuality !== 'performance' ? (isGym ? 0.88 : 0.82) : 1.0,
+      envMapIntensity: isGym ? 0.45 : 0.72,
+      transparent: useReflectorBlend,
+      opacity: useReflectorBlend ? (isGym ? 0.88 : 0.82) : 1.0,
     });
     const courtMesh = new THREE.Mesh(courtGeo, courtMat);
     courtMesh.rotation.x = -Math.PI / 2;
@@ -529,28 +545,46 @@ export class CourtStage3D {
     this.buildHoopRig(scene, options.homeColor, options.homeShort);
 
     // 4b. Full-Court 28m Extension (opposite hoop, backcourt hardwood, center circle) for 360° Broadcast/Replay views!
-    buildBackcourtFullArena3D(scene, {
-      homeColor: options.homeColor,
-      awayColor: options.awayColor,
-      homeShort: options.homeShort,
-      isGym,
-      isStreetball: options.arenaStyle === 'streetball',
-    });
-
-    // 5. Photorealistic Stadium Bowl (skipped on outdoor Streetball so sunset skybox shines!) + Live Atmosphere FX
-    if (options.arenaStyle !== 'streetball') {
-      this.buildArenaArchitecture(scene, options);
+    if (!isShowcase) {
+      buildBackcourtFullArena3D(scene, {
+        homeColor: options.homeColor,
+        awayColor: options.awayColor,
+        homeShort: options.homeShort,
+        isGym,
+        isStreetball: options.arenaStyle === 'streetball',
+      });
     }
-    this.atmosphereFX = new StadiumAtmosphereFX(scene, {
-      homeColor: options.homeColor,
-      awayColor: options.awayColor,
-      isDerby: Boolean(options.isDerby),
-      isStreetball: options.arenaStyle === 'streetball',
-      isGym,
-    });
+
+    // 5. Photorealistic Stadium Bowl (skipped on outdoor Streetball & compact Hub/Creation spotlight!) + Live Atmosphere FX
+    if (options.arenaStyle !== 'streetball' && !isShowcase) {
+      this.buildArenaArchitecture(scene, options);
+    } else if (isShowcase) {
+      // Sleek studio spotlight pedestal ring behind the hero in Hub/Creation Showcase
+      const glowRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.68, 0.84, 36),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(options.homeColor),
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+        }),
+      );
+      glowRing.rotation.x = -Math.PI / 2;
+      glowRing.position.set(0, 0.015, 6.2);
+      scene.add(glowRing);
+    }
+    if (!isShowcase) {
+      this.atmosphereFX = new StadiumAtmosphereFX(scene, {
+        homeColor: options.homeColor,
+        awayColor: options.awayColor,
+        isDerby: Boolean(options.isDerby),
+        isStreetball: options.arenaStyle === 'streetball',
+        isGym,
+      });
+    }
 
     // 5b. Real Rocketbox Human Sideline Official (uses authentic 7,399-vert human rig, NEVER primitive boxes!)
-    if (options.arenaStyle !== 'streetball' && options.cameraMode !== 'preview') {
+    if (options.arenaStyle !== 'streetball' && !isShowcase) {
       const refRig = createPlayerRig3D({
         id: '__referee__',
         name: 'Árbitro',
@@ -1217,7 +1251,7 @@ export class CourtStage3D {
       const tierWidth = 23.0 + t * 1.15;
       const riser = new THREE.Mesh(new THREE.BoxGeometry(tierWidth, 0.58, 0.92), tierConcreteMat);
       riser.position.set(0, ty, tz);
-      riser.receiveShadow = true;
+      riser.receiveShadow = !this.isSoftwareGL;
       scene.add(riser);
 
       // Glowing aisle step markers on 3 stairways
@@ -1244,7 +1278,7 @@ export class CourtStage3D {
         const tx = side * (10.65 + t * 0.88);
         const riser = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.6, 26.0), tierConcreteMat);
         riser.position.set(tx, ty, 9.2);
-        riser.receiveShadow = true;
+        riser.receiveShadow = !this.isSoftwareGL;
         scene.add(riser);
 
         for (let sz = -1.6; sz <= 20.5; sz += 0.78) {
@@ -1611,9 +1645,9 @@ export class CourtStage3D {
     if (this.disposed) return;
 
     const rect = this.container.getBoundingClientRect();
-    const cw = Math.max(300, Math.round(rect.width));
-    const ch = Math.max(220, Math.round(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.max(160, Math.round(rect.width));
+    const ch = Math.max(120, Math.round(rect.height));
+    const dpr = this.isSoftwareGL ? 1 : Math.min(window.devicePixelRatio || 1, 2);
 
     if (cw !== this.width || ch !== this.height || this.hudCanvas.width !== Math.round(cw * dpr)) {
       this.width = cw;
@@ -2164,11 +2198,11 @@ export class CourtStage3D {
       desiredLook.set(cx, 1.25, cz);
     } else if (this.cameraMode === 'hub_showcase') {
       // NBA 2K MyCAREER Console Hub live 3D athlete spotlight framing!
-      const angle = Math.sin(state.time * 0.36) * 0.42 + 0.18;
+      const angle = Math.sin(state.time * 0.36) * 0.42 + 0.16;
       const cx = hero?.pos.x ?? 0;
       const cz = hero?.pos.y ?? 6.2;
-      desiredPos.set(cx + Math.sin(angle) * 3.15, 1.52, cz + Math.cos(angle) * 3.15);
-      desiredLook.set(cx - 0.15, 1.28, cz);
+      desiredPos.set(cx + Math.sin(angle) * 3.15, 1.44, cz + Math.cos(angle) * 3.15);
+      desiredLook.set(cx, 1.15, cz);
     } else if (this.cameraMode === 'backboard_replay') {
       // Iconic ESPN / NBA TV Behind-the-Backboard Replay Cam looking right through the clear glass at the shooter/dunker!
       desiredPos.set(clamp(b.pos.x * 0.28, -0.75, 0.75), 3.68, 0.22);
@@ -2255,8 +2289,14 @@ export class CourtStage3D {
     }
 
     const damp = clamp(dt * (isAiming ? 16.0 : this.introTimer > 0 ? 10.0 : 4.8), 0, 1);
-    this.camPos.lerp(desiredPos, damp);
-    this.camLook.lerp(desiredLook, damp);
+    if (!this.cameraSnapped && (this.cameraMode === 'hub_showcase' || this.cameraMode === 'preview')) {
+      this.cameraSnapped = true;
+      this.camPos.copy(desiredPos);
+      this.camLook.copy(desiredLook);
+    } else {
+      this.camPos.lerp(desiredPos, damp);
+      this.camLook.lerp(desiredLook, damp);
+    }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
@@ -2449,8 +2489,8 @@ export class CourtStage3D {
       }
     }
 
-    // 2. Sleek Minimal Broadcast Micro-Tags above offensive players (skip in creation preview)
-    if (this.cameraMode !== 'preview') {
+    // 2. Sleek Minimal Broadcast Micro-Tags above offensive players (skip in creation preview & hub showcase)
+    if (this.cameraMode !== 'preview' && this.cameraMode !== 'hub_showcase') {
       for (const actor of state.actors) {
         if (actor.team !== 'offense') continue;
         const head = this.projectWorldToScreen(actor.pos.x, actor.pos.y, 2.24 + actor.z);
