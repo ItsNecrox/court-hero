@@ -1,4 +1,4 @@
-import{E as e,N as t,S as n,T as r,l as i,s as a,t as p,v,w,x}from"./index-CooVwIjF.js";import{a as u,l,n as f,o,r as m,t as h}from"./scene3d-BbI32CY7.js";import{a as g,i as _,n as s,o as y,t as b}from"./gesture-DIklUyzH.js";function d(d,S,ee,C){let{team:te}=t(S,S.teamId),c=a(),T=0,E=0;d.innerHTML=`
+import{E as e,N as t,S as n,T as r,l as i,s as a,t as p,v,w,x}from"./index-VOS6mAue.js";import{a as u,l,n as f,o,r as m,t as h}from"./scene3d-BaXvwszz.js";import{a as g,i as _,n as s,o as y,t as b}from"./gesture-CqknQZPh.js";function d(d,S,ee,C){let{team:te}=t(S,S.teamId),c=a(),T=0,E=0;d.innerHTML=`
     <main class="match-fullscreen">
       <div class="canvas-container match-fullscreen-stage" id="sb-stage-wrap"></div>
       <header class="match-float-top">
