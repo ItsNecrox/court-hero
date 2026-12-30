@@ -1423,14 +1423,112 @@ select:focus-visible {
   border-color: #f7cf5b;
 }
 
+.scorebug-broadcast {
+  border-left: 3px solid var(--accent-leather);
+  background: linear-gradient(105deg, rgba(6, 10, 18, 0.92), rgba(14, 20, 32, 0.84));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+.team-stripe {
+  display: inline-block;
+  width: 5px;
+  height: 15px;
+  border-radius: 2px;
+}
+
 .match-float-bottom {
   position: absolute;
-  bottom: 0.95rem;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(760px, calc(100% - 1.5rem));
+  bottom: 0.9rem;
+  left: 1rem;
+  width: min(410px, calc(100% - 14.5rem));
   z-index: 20;
   pointer-events: none;
+}
+
+.play-banner-compact {
+  pointer-events: auto;
+  background: linear-gradient(110deg, rgba(7, 11, 19, 0.84), rgba(12, 17, 28, 0.72));
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid #f59e0b;
+  border-radius: 10px;
+  padding: 0.48rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.play-banner-compact h2 {
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  text-transform: uppercase;
+  margin: 0;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+}
+
+.play-banner-compact .play-inst-sub {
+  margin: 0;
+  font-size: 0.74rem;
+  color: rgba(203, 213, 225, 0.84);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.play-banner-compact .bonus-tag {
+  font-size: 0.68rem;
+  padding: 0.14rem 0.48rem;
+}
+
+.match-action-pad {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.9rem;
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.action-pad-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding: 0.48rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 12, 22, 0.82);
+  backdrop-filter: blur(10px);
+  color: #f1f5f9;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.action-pad-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255, 140, 48, 0.75);
+  background: rgba(18, 26, 44, 0.92);
+}
+
+.action-pad-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.action-pad-btn.takeover {
+  border-color: rgba(249, 115, 22, 0.55);
+  color: #fed7aa;
+}
+
+.action-pad-btn.gold {
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fde68a;
 }
 
 .play-banner-glass {

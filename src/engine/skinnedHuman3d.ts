@@ -449,8 +449,10 @@ export interface SkinnedPlayerInstance {
 }
 
 const sharedHeadbandGeo = (() => {
-  const geo = new THREE.TorusGeometry(0.097, 0.011, 12, 32);
-  geo.scale(0.92, 1.09, 1.0);
+  // Sleek snug athletic fabric headband cylinder (open-ended, high on forehead, never covering eyes!)
+  const geo = new THREE.CylinderGeometry(0.094, 0.095, 0.028, 28, 1, true);
+  geo.rotateZ(Math.PI / 2); // Align cylinder axis with Bip01_Head local +X (crown up)
+  geo.scale(1.0, 1.04, 0.90);
   return geo;
 })();
 
@@ -562,17 +564,17 @@ export function createSkinnedPlayerInstance(actor: CourtActor): SkinnedPlayerIns
     }
   });
 
-  // Attach snug 3D fabric headband cleanly across the forehead on Bip01_Head!
+  // Attach snug 3D fabric headband cleanly high across the forehead (above eyebrows, never over eyes!)
   if (actor.headbandColor && bones.head) {
     const hbMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(actor.headbandColor),
-      roughness: 0.88,
+      roughness: 0.9,
       metalness: 0.0,
+      side: THREE.DoubleSide,
     });
     const hb = new THREE.Mesh(sharedHeadbandGeo, hbMat);
     // Bip01_Head local X points UP toward crown, Y points FORWARD (+Z), Z points RIGHT (+X)
-    hb.rotation.y = Math.PI / 2;
-    hb.position.set(0.088, 0.008, 0);
+    hb.position.set(0.114, -0.006, 0);
     bones.head.add(hb);
     materials.push(hbMat);
   }
@@ -793,40 +795,43 @@ export function updateSkinnedPlayerAnimation(
     applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.18 * w);
   }
 
-  // D) Active Crouched Defensive Slide, Vertical Contest & Ankle-Breaker Stumble!
+  // D) Authentic NBA 2K Crouched Defensive Slide, Vertical Contest & Ankle-Breaker Stumble!
   if (pb.defend > 0.02) {
     const w = pb.defend;
     const isContesting = actor.pose === 'jump_block' || actor.z > 0.22;
     const isStumbled = actor.pose === 'screen' && actor.poseTimer > 0;
     if (isStumbled) {
       // Dramatic ankle-breaker stumble leaning sideways off-balance!
-      applyCharAxisDelta(inst.model, b.spine1, 0, 0, 1, 0.42 * actor.facing * w);
-      applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.34 * w);
-      applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.95 * w);
-      applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.95 * w);
+      applyCharAxisDelta(inst.model, b.spine1, 0, 0, 1, 0.36 * actor.facing * w);
+      applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.28 * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.45 * w);
+      applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.85 * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.45 * w);
+      applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.85 * w);
     } else if (isContesting) {
-      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -2.62 * w);
-      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -2.50 * w);
-      applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.25 * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -2.48 * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -2.25 * w);
+      applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.18 * w);
+      applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.24 * w);
     } else {
-      const sway = Math.sin(inst.animTime * 4.8) * 0.09 * w;
-      applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.30 * w);
-      // Crouched defensive knees
-      applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, -0.22 * w);
-      applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.36 * w);
-      applyCharAxisDelta(inst.model, b.rThigh, 1, 0, 0, -0.22 * w);
-      applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.36 * w);
-      // Active wide contest hands
-      applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, (0.72 + sway) * w);
-      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -0.58 * w);
-      applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.64 * w);
-      applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, (-0.76 + sway) * w);
-      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -0.82 * w);
-      applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.48 * w);
+      const sway = Math.sin(inst.animTime * 4.4) * 0.06 * w;
+      applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.26 * w);
+      // Deep athletic crouched defensive knees
+      applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, -0.24 * w);
+      applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.42 * w);
+      applyCharAxisDelta(inst.model, b.rThigh, 1, 0, 0, -0.24 * w);
+      applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.42 * w);
+      // Compact athletic defensive hands bent naturally in front of torso (NEVER stiff sideways T-pose!)
+      applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, (0.24 + sway) * w);
+      applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -0.52 * w);
+      applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -1.02 * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, (-0.28 + sway) * w);
+      applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -0.68 * w);
+      applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.92 * w);
     }
   }
 
-  // E) Off-ball Teammate "Call for Pass" Hand Wave when open & ready!
+  // E) Off-ball Teammate Athletic Ready-to-Catch Stance (natural bent elbows & knees, zero robotic waving!)
   if (
     actor.team === 'offense' &&
     !actor.hasBall &&
@@ -835,10 +840,19 @@ export function updateSkinnedPlayerAnimation(
     actor.pose !== 'dunk' &&
     actor.pose !== 'screen'
   ) {
-    const wavePulse = Math.sin(inst.animTime * 6.0) * 0.14;
-    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -1.65 + wavePulse);
-    applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.28);
-    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -0.35);
+    const breath = Math.sin(inst.animTime * 3.8) * 0.04;
+    applyCharAxisDelta(inst.model, b.spine1, 1, 0, 0, 0.14);
+    applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, -0.12);
+    applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.22);
+    applyCharAxisDelta(inst.model, b.rThigh, 1, 0, 0, -0.12);
+    applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.22);
+    // Both hands tucked naturally in front at chest height ready for a crisp catch-and-shoot!
+    applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, -0.46 + breath);
+    applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, 0.14);
+    applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -1.12);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, -0.52 - breath);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.14);
+    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -1.12);
   }
 
   // F) Explosive Rim-Reaching Poster Dunk!

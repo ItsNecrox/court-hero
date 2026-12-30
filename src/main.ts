@@ -87,7 +87,7 @@ function mountHub(tab: HubTab = 'matchday'): void {
     return;
   }
   ensureLivingWorldState(career);
-  renderCareerHub(root, career, tab, {
+  cleanupCurrentScreen = renderCareerHub(root, career, tab, {
     onPlayMatch: () => mountMatch(),
     onPlaySpecialEvent: (invite) => mountSpecialEvent(invite),
     onPlayDrill: (skill) => mountDrill(skill),

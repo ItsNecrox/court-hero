@@ -196,33 +196,50 @@ export function renderMatchView(
     <main class="match-fullscreen">
       <div class="canvas-container match-fullscreen-stage" id="court-canvas-wrap"></div>
 
-      <!-- Top Floating Score! Hero Broadcast Bar -->
+      <!-- Pre-Game Broadcast TV Arena Fly-In Banner (auto-fades in 2.0s or on tap) -->
+      <div id="broadcast-intro-overlay" style="position:absolute;inset:0;z-index:28;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4.5rem;pointer-events:none;transition:opacity 0.45s ease;">
+        <div style="display:flex;align-items:center;gap:1.1rem;padding:0.85rem 1.55rem;border-radius:10px;background:linear-gradient(110deg, rgba(6,10,18,0.92), rgba(14,20,34,0.88));border:1px solid rgba(255,255,255,0.18);border-left:4px solid ${homeTeam.primaryColor};border-right:4px solid ${awayTeam.primaryColor};box-shadow:0 20px 55px rgba(0,0,0,0.68);backdrop-filter:blur(12px);">
+          <div style="text-align:right;">
+            <div style="font-size:0.68rem;letter-spacing:0.14em;color:#fbbf24;font-weight:800;text-transform:uppercase;">EN DIRECTO · ${homeTeam.arenaName}</div>
+            <div style="font-family:var(--font-display);font-size:1.55rem;font-weight:800;letter-spacing:0.04em;color:#f8fafc;">${homeTeam.name.toUpperCase()} <span style="color:#f97316;margin:0 0.35rem;">VS</span> ${awayTeam.name.toUpperCase()}</div>
+            <div style="font-size:0.74rem;color:rgba(244,239,230,0.72);">${subTitle} · Desliza o usa WASD + Espacio / Q</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Floating ESPN / NBA 2K Broadcast Bar (Clean, Zero Clutter!) -->
       <header class="match-float-top">
-        <div class="scorebug-glass">
-          <span class="team-pill"><span class="dot" style="background:${homeTeam.primaryColor}"></span>${homeTeam.shortName} <strong id="hud-home-score">${match.homeScore}</strong></span>
+        <div class="scorebug-glass scorebug-broadcast">
+          <span class="team-pill"><span class="team-stripe" style="background:${homeTeam.primaryColor}"></span>${homeTeam.shortName} <strong id="hud-home-score">${match.homeScore}</strong></span>
           <span class="score-sep">—</span>
-          <span class="team-pill"><strong id="hud-away-score">${match.awayScore}</strong> ${awayTeam.shortName}<span class="dot" style="background:${awayTeam.primaryColor}"></span></span>
+          <span class="team-pill"><strong id="hud-away-score">${match.awayScore}</strong> ${awayTeam.shortName}<span class="team-stripe" style="background:${awayTeam.primaryColor}"></span></span>
           <span class="clock-pill" id="hud-quarter">Q1</span>
           <span class="clock-pill shot-pill" id="hud-shotclock">24s</span>
-          <span class="meta-pill" id="hud-play-num">Jugada 1/${match.plays.length}</span>
+          <span class="meta-pill" id="hud-play-num">1/${match.plays.length}</span>
           <span class="meta-pill" id="hud-stars-inline" title="Objetivos 3 Estrellas">☆☆☆</span>
         </div>
 
-        <div class="match-float-actions">
-          <span class="meta-pill" id="hud-fouls" title="Faltas personales">Faltas 0/${league.foulLimit}</span>
-          <span class="meta-pill gold" id="hud-rewinds" title="Rewinds disponibles">↺ ${match.rewindsLeft}</span>
-          <button type="button" id="takeover-btn" class="hud-pill-btn" title="Activa tu Takeover al llegar al 100% [Tecla T]" disabled>🔥 0%</button>
-          <button type="button" id="camera-mode-btn" class="hud-pill-btn" title="Cambiar ángulo de cámara 3D">Cámara: Score! Hero</button>
-          <button type="button" id="call-screen-btn" class="hud-pill-btn" title="Pedir bloqueo Pick & Roll al pívot [Tecla E]">Bloqueo [E]</button>
-          <button type="button" id="pump-fake-btn" class="hud-pill-btn" title="Haz saltar al defensor cercano [Tecla F]">Finta [F]</button>
-          <button type="button" id="coach-playbook-btn" class="hud-pill-btn accent" title="Tiempo Muerto: elige o dibuja tu jugada">Pizarra</button>
-          <button type="button" id="rewind-play-btn" class="hud-pill-btn gold" style="display:none;">↺ Repetir Jugada</button>
-          <button type="button" id="save-clip-btn" class="hud-pill-btn" title="Grabar 2.6s de vídeo Highlight (.webm)">🎬 Clip</button>
-          <button type="button" id="voice-commentary-btn" class="hud-pill-btn" title="Narración por voz en español">🎙️ Voz: OFF</button>
-          <button type="button" id="toggle-stats-btn" class="hud-pill-btn">Stats</button>
-          <button type="button" id="match-mute-btn" class="hud-pill-btn">${audio.isMuted() ? 'Audio: OFF' : 'Audio: ON'}</button>
+        <div class="match-float-actions broadcast-compact-bar">
+          <button type="button" id="camera-mode-btn" class="hud-pill-btn" title="Cambiar ángulo de cámara 3D">🎥 Score! Hero</button>
+          <button type="button" id="coach-playbook-btn" class="hud-pill-btn accent" title="Tiempo Muerto: elige o dibuja tu jugada">📋 Pizarra</button>
+          <button type="button" id="toggle-stats-btn" class="hud-pill-btn" title="Estadísticas en vivo">📊 Stats</button>
+          <button type="button" id="toggle-broadcast-menu-btn" class="hud-pill-btn" title="Menú Broadcast, Audio, Voz y Clip">☰ Menú</button>
         </div>
       </header>
+
+      <!-- Clean Frosted Glass Broadcast Menu Drawer (holds secondary tools cleanly off the court!) -->
+      <div id="broadcast-menu-drawer" style="display:none;position:absolute;top:3.8rem;right:1rem;z-index:32;width:236px;padding:0.7rem;border-radius:12px;background:rgba(8,12,20,0.94);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(14px);box-shadow:0 18px 46px rgba(0,0,0,0.65);flex-direction:column;gap:0.45rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.74rem;color:rgba(244,239,230,0.7);padding-bottom:0.35rem;border-bottom:1px solid rgba(255,255,255,0.1);">
+          <span id="hud-fouls">Faltas 0/${league.foulLimit}</span>
+          <span id="hud-rewinds" style="color:#fbbf24;font-weight:700;">↺ ${match.rewindsLeft}</span>
+        </div>
+        <button type="button" id="save-clip-btn" class="hud-pill-btn" style="justify-content:flex-start;" title="Grabar 2.6s de vídeo Highlight (.webm)">🎬 Guardar Clip (.webm)</button>
+        <button type="button" id="voice-commentary-btn" class="hud-pill-btn" style="justify-content:flex-start;" title="Narración por voz en español">🎙️ Voz: OFF</button>
+        <button type="button" id="match-mute-btn" class="hud-pill-btn" style="justify-content:flex-start;">${audio.isMuted() ? '🔇 Audio: OFF' : '🔊 Audio: ON'}</button>
+        <div style="font-size:0.68rem;color:rgba(244,239,230,0.58);line-height:1.35;padding-top:0.25rem;border-top:1px solid rgba(255,255,255,0.08);">
+          <strong>Controles:</strong> Desliza (Score! Hero) o <strong>WASD</strong> mover · <strong>Espacio</strong> tiro verde · <strong>Q</strong> pase · <strong>E</strong> bloqueo · <strong>F</strong> finta · <strong>T</strong> Takeover
+        </div>
+      </div>
 
       <!-- Floating Coach Playbook Drawer -->
       <div id="playbook-drawer" class="match-float-drawer" style="display:none;">
@@ -261,26 +278,32 @@ export function renderMatchView(
         </div>
       </aside>
 
-      <!-- Live TV Broadcast Commentary Ticker (positioned cleanly below top HUD and clear of bottom play banner) -->
-      <div id="tv-commentary-bar" style="display:none;position:absolute;left:50%;top:7.4rem;transform:translateX(-50%);z-index:22;max-width:min(720px,92vw);padding:0.42rem 0.95rem;border-radius:999px;background:rgba(8,12,20,0.9);border:1px solid rgba(255,255,255,0.2);backdrop-filter:blur(8px);font-size:0.8rem;color:#f4efe6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,0.5);"></div>
+      <!-- Live TV Broadcast Commentary Ticker (clean single-line pill below top bar, never overlapping court!) -->
+      <div id="tv-commentary-bar" style="display:none;position:absolute;left:50%;top:4.25rem;transform:translateX(-50%);z-index:22;max-width:min(680px,88vw);padding:0.38rem 0.9rem;border-radius:999px;background:rgba(6,10,18,0.88);border:1px solid rgba(255,255,255,0.18);backdrop-filter:blur(8px);font-size:0.78rem;color:#f4efe6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,0.48);"></div>
 
       <!-- Interactive Putback Dunk / Offensive Rebound Prompt -->
-      <button type="button" id="putback-rebound-btn" class="hud-pill-btn gold" style="display:none;position:absolute;left:50%;bottom:6.4rem;transform:translateX(-50%);z-index:26;padding:0.65rem 1.3rem;font-size:0.95rem;font-weight:800;letter-spacing:0.04em;box-shadow:0 10px 30px rgba(255,106,26,0.55);border:2px solid #fbbf24;background:rgba(20,16,10,0.92);color:#fef08a;">
+      <button type="button" id="putback-rebound-btn" class="hud-pill-btn gold" style="display:none;position:absolute;left:50%;bottom:5.2rem;transform:translateX(-50%);z-index:26;padding:0.65rem 1.3rem;font-size:0.95rem;font-weight:800;letter-spacing:0.04em;box-shadow:0 10px 30px rgba(255,106,26,0.55);border:2px solid #fbbf24;background:rgba(20,16,10,0.92);color:#fef08a;">
         🔥 ¡REBOTE OFENSIVO! TOCA O PULSA [ESPACIO] PARA PALMEAR
       </button>
 
-      <!-- Bottom Floating Score! Hero Play Prompt -->
-      <div class="match-float-bottom" id="match-float-bottom" style="transition: opacity 0.2s ease, transform 0.2s ease;">
-        <div class="play-banner-glass">
-          <div>
+      <!-- Sleek Corner Broadcast Objective Pill (NEVER blocks the center court or players!) -->
+      <div class="match-float-bottom broadcast-corner-objective" id="match-float-bottom" style="transition: opacity 0.22s ease, transform 0.22s ease;">
+        <div class="play-banner-compact">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
             <h2 id="play-title"></h2>
-            <p id="play-instruction"></p>
-            <p id="play-controls-hint" style="margin-top:0.32rem;font-size:0.72rem;color:rgba(244,239,230,0.72);letter-spacing:0.01em;">
-              🎯 <strong>Desliza al aro</strong>: Tiro rápido o mantén en <span style="color:#4ade80;">VERDE</span> · ⚡ <strong>Compañero</strong>: Pase / Curva / Picado · 👟 <strong>Parqué</strong>: Botar / Eurostep / Step-Back · 🧱 <strong>[E]</strong> Bloqueo · 🌀 <strong>[F]</strong> Finta · ✕ Vuelve atrás para cancelar
-            </p>
+            <span class="bonus-tag" id="play-bonus"></span>
           </div>
-          <span class="bonus-tag" id="play-bonus"></span>
+          <p id="play-instruction" class="play-inst-sub"></p>
+          <p id="play-controls-hint" style="display:none;"></p>
         </div>
+      </div>
+
+      <!-- Bottom-Right Console Tactical Action Pad (NBA 2K / Dunk City Dynasty style!) -->
+      <div class="match-action-pad">
+        <button type="button" id="rewind-play-btn" class="action-pad-btn gold" style="display:none;" title="Repetir Jugada">↺</button>
+        <button type="button" id="call-screen-btn" class="action-pad-btn" title="Pedir Bloqueo Pick & Roll [E]">🧱<span>Bloqueo [E]</span></button>
+        <button type="button" id="pump-fake-btn" class="action-pad-btn" title="Finta de Tiro [F]">🌀<span>Finta [F]</span></button>
+        <button type="button" id="takeover-btn" class="action-pad-btn takeover" title="Activa tu Takeover al 100% [T]" disabled>🔥 0%</button>
       </div>
     </main>
   `;
@@ -290,6 +313,9 @@ export function renderMatchView(
 
   const canvasWrap = root.querySelector('#court-canvas-wrap') as HTMLElement;
   const floatBottom = root.querySelector('#match-float-bottom') as HTMLElement;
+  const introOverlay = root.querySelector('#broadcast-intro-overlay') as HTMLElement;
+  const broadcastMenuBtn = root.querySelector('#toggle-broadcast-menu-btn') as HTMLButtonElement;
+  const broadcastMenuDrawer = root.querySelector('#broadcast-menu-drawer') as HTMLElement;
   const putbackBtn = root.querySelector('#putback-rebound-btn') as HTMLButtonElement;
   const stage = new CourtStage3D(canvasWrap, {
     homeColor: homeTeam.primaryColor,
@@ -300,6 +326,24 @@ export function renderMatchView(
     cameraMode: 'score_hero',
     graphicsQuality: gameSettings.graphicsQuality,
   });
+  stage.triggerIntroFlyIn(2.0);
+  let introOverlayVisible = true;
+  const dismissIntro = () => {
+    if (!introOverlayVisible) return;
+    introOverlayVisible = false;
+    stage.skipIntro();
+    introOverlay.style.opacity = '0';
+    setTimeout(() => {
+      introOverlay.style.display = 'none';
+    }, 450);
+  };
+  const introTimeoutId = window.setTimeout(dismissIntro, 2100);
+
+  broadcastMenuBtn.addEventListener('click', () => {
+    audio.uiClick();
+    broadcastMenuDrawer.style.display = broadcastMenuDrawer.style.display === 'none' ? 'flex' : 'none';
+  });
+
   const canvas = stage.getInputCanvas();
   const hudHomeScore = root.querySelector('#hud-home-score') as HTMLElement;
   const hudAwayScore = root.querySelector('#hud-away-score') as HTMLElement;
@@ -347,6 +391,7 @@ export function renderMatchView(
 
   toggleStatsBtn.addEventListener('click', () => {
     audio.uiClick();
+    broadcastMenuDrawer.style.display = 'none';
     statsDrawer.style.display = statsDrawer.style.display === 'none' ? 'block' : 'none';
   });
   root.querySelector('#close-stats-btn')?.addEventListener('click', () => {
@@ -356,11 +401,12 @@ export function renderMatchView(
 
   const camOrder: CameraMode3D[] = ['score_hero', 'courtside', 'broadcast', 'backboard_replay'];
   const camLabels: Record<CameraMode3D, string> = {
-    score_hero: 'Cámara: Score! Hero',
-    courtside: 'Cámara: Pie de Pista',
-    broadcast: 'Cámara: TV',
-    backboard_replay: 'Cámara: Tablero',
-    preview: 'Cámara: Vista',
+    score_hero: '🎥 Score! Hero',
+    courtside: '🎥 Pie de Pista',
+    broadcast: '🎥 TV Broadcast',
+    backboard_replay: '🎥 Tablero TV',
+    preview: '🎥 Vista',
+    hub_showcase: '🎥 Showcase',
   };
   let savedUserCamMode: CameraMode3D = 'score_hero';
   cameraModeBtn.addEventListener('click', () => {
@@ -2028,7 +2074,37 @@ export function renderMatchView(
     }
   };
 
+  let spaceShotCharging = false;
+  let wasdSqueakCooldown = 0;
+
+  const triggerSmartPassToOpenMate = () => {
+    const activeHolder = activePlay.actors.find((a) => a.id === ball.holderId);
+    if (!activeHolder || ball.mode !== 'held' || playResolved) return;
+    const mates = activePlay.actors.filter((a) => a.team === 'offense' && a.id !== activeHolder.id);
+    if (mates.length === 0) return;
+    const defenders = activePlay.actors.filter((a) => a.team === 'defense');
+    // Pick the teammate with the most defensive separation (real basketball IQ!)
+    let bestMate = mates[0];
+    let bestOpenness = -1;
+    for (const m of mates) {
+      let nearestDef = 99;
+      for (const d of defenders) {
+        const dd = dist2D(m.pos, d.pos);
+        if (dd < nearestDef) nearestDef = dd;
+      }
+      if (nearestDef > bestOpenness) {
+        bestOpenness = nearestDef;
+        bestMate = m;
+      }
+    }
+    const mateScr = toScreen({ x: bestMate.pos.x, y: bestMate.pos.y, z: 1.1 });
+    strokeScreenPoints = [toScreen({ x: activeHolder.pos.x, y: activeHolder.pos.y, z: 1.2 }), mateScr];
+    const passAim = computeAimPreview(mateScr);
+    if (passAim) executeAim(passAim, mateScr);
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
+    dismissIntro();
     keysDown.add(e.code);
     if (e.code === 'Escape' && dragging) {
       e.preventDefault();
@@ -2039,6 +2115,21 @@ export function renderMatchView(
     } else if (e.code === 'Space' && activePlay.kind === 'defense_stop' && !playResolved) {
       e.preventDefault();
       handleDefenseAttempt('block');
+    } else if (
+      e.code === 'Space' &&
+      !e.repeat &&
+      !playResolved &&
+      !dragging &&
+      ball.mode === 'held' &&
+      activePlay.kind !== 'defense_stop'
+    ) {
+      e.preventDefault();
+      spaceShotCharging = true;
+      rimHoldElapsed = 0.17; // Engage visible NBA 2K Green Shot Meter immediately!
+      lastAimKind = 'shot';
+    } else if (e.code === 'KeyQ' && !playResolved && !dragging) {
+      e.preventDefault();
+      triggerSmartPassToOpenMate();
     } else if (e.code === 'KeyF' && !playResolved) {
       e.preventDefault();
       triggerPumpFake();
@@ -2053,10 +2144,27 @@ export function renderMatchView(
 
   const onKeyUp = (e: KeyboardEvent) => {
     keysDown.delete(e.code);
+    if (e.code === 'Space' && spaceShotCharging) {
+      spaceShotCharging = false;
+      const activeHolder = activePlay.actors.find((a) => a.id === ball.holderId);
+      if (activeHolder && ball.mode === 'held' && !playResolved) {
+        const rimScr = toScreen(HOOP_POS);
+        strokeScreenPoints = [toScreen({ x: activeHolder.pos.x, y: activeHolder.pos.y, z: 1.2 }), rimScr];
+        const shotAim = computeAimPreview(rimScr);
+        aim = null;
+        if (shotAim) executeAim(shotAim, rimScr);
+      }
+      rimHoldElapsed = 0;
+      lastAimKind = null;
+    }
   };
 
   canvas.addEventListener('contextmenu', onContextMenu);
-  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerdown', (e) => {
+    dismissIntro();
+    broadcastMenuDrawer.style.display = 'none';
+    onPointerDown(e);
+  });
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
@@ -2086,6 +2194,42 @@ export function renderMatchView(
       }
     }
 
+    // Dual Control: Real-Time WASD / Arrow Keys Dribble Drive + Shift Sprint + Space Hold-to-Green Shot!
+    if (wasdSqueakCooldown > 0) wasdSqueakCooldown -= rawDt;
+    if (!playResolved && !dragging && activePlay.kind !== 'free_throw' && activePlay.kind !== 'defense_stop') {
+      const activeHolder = activePlay.actors.find((a) => a.id === ball.holderId);
+      if (activeHolder && ball.mode === 'held') {
+        let kx = 0;
+        let ky = 0;
+        if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) kx -= 1;
+        if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) kx += 1;
+        if (keysDown.has('KeyW') || keysDown.has('ArrowUp')) ky -= 1;
+        if (keysDown.has('KeyS') || keysDown.has('ArrowDown')) ky += 1;
+        if (kx !== 0 || ky !== 0) {
+          const len = Math.hypot(kx, ky);
+          const sprinting = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight');
+          const spd = activeHolder.speed * (sprinting ? 1.48 : 1.15);
+          const vx = (kx / len) * spd;
+          const vy = (ky / len) * spd;
+          activeHolder.pos.x = clamp(activeHolder.pos.x + vx * rawDt, -6.9, 6.9);
+          activeHolder.pos.y = clamp(activeHolder.pos.y + vy * rawDt, 1.35, 13.0);
+          activeHolder.vel.x = vx;
+          activeHolder.vel.y = vy;
+          activeHolder.pose = 'dribble';
+          if (sprinting && wasdSqueakCooldown <= 0) {
+            audio.squeak(0.65);
+            wasdSqueakCooldown = 0.55;
+          }
+        }
+        if (spaceShotCharging) {
+          rimHoldElapsed += rawDt;
+          const rimScr = toScreen(HOOP_POS);
+          strokeScreenPoints = [toScreen({ x: activeHolder.pos.x, y: activeHolder.pos.y, z: 1.2 }), rimScr];
+          aim = computeAimPreview(rimScr);
+        }
+      }
+    }
+
     // Plug-and-play Gamepad API polling (Xbox / DualSense / Switch Pro)
     const gp = gamepad.poll();
     if (gp.connected && !playResolved) {
@@ -2109,21 +2253,15 @@ export function renderMatchView(
           const shotAim = computeAimPreview(rimScr);
           if (shotAim) executeAim(shotAim, rimScr);
         } else if (gp.passJustPressed) {
-          const openMate = activePlay.actors.find((a) => a.team === 'offense' && a.id !== activeHolder.id);
-          if (openMate) {
-            const mateScr = toScreen({ x: openMate.pos.x, y: openMate.pos.y, z: 1.1 });
-            strokeScreenPoints = [toScreen({ x: activeHolder.pos.x, y: activeHolder.pos.y, z: 1.2 }), mateScr];
-            const passAim = computeAimPreview(mateScr);
-            if (passAim) executeAim(passAim, mateScr);
-          }
+          triggerSmartPassToOpenMate();
         }
       }
     }
 
     if (floatBottom) {
       const hideBanner = dragging && !playResolved;
-      floatBottom.style.opacity = hideBanner ? '0' : '1';
-      floatBottom.style.transform = hideBanner ? 'translate(-50%, 14px)' : 'translate(-50%, 0)';
+      floatBottom.style.opacity = hideBanner ? '0.12' : '1';
+      floatBottom.style.transform = hideBanner ? 'translateY(10px)' : 'translateY(0)';
     }
 
     if (dragging && !playResolved && lastPointerScreen) {
@@ -2969,11 +3107,11 @@ export function renderMatchView(
 
   return () => {
     alive = false;
+    window.clearTimeout(introTimeoutId);
     cancelAnimationFrame(rafId);
     audio.stopArenaAmbience();
     commentary.dispose();
     canvas.removeEventListener('contextmenu', onContextMenu);
-    canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerup', onPointerUp);
     canvas.removeEventListener('pointercancel', onPointerUp);

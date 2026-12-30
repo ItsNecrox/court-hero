@@ -198,12 +198,22 @@ export function renderCareerHub(
     onStateChanged: () => void;
     onResetCareer: () => void;
   },
-): void {
+): () => void {
   ensureLivingWorldState(career);
   let activeTab: HubTab = initialTab;
   let explorerFilter: 'ruta' | 'Europa' | 'América' | 'Asia-Oceanía' | 'elite' = 'ruta';
+  let hubAlive = true;
+  let showcaseCleanup: (() => void) | null = null;
+  let showcaseToken = 0;
+
+  const disposeShowcase = () => {
+    showcaseToken++;
+    showcaseCleanup?.();
+    showcaseCleanup = null;
+  };
 
   const paint = () => {
+    disposeShowcase();
     const p = career.player;
     const myCountry = getCountryById(career.countryId);
 
@@ -370,6 +380,11 @@ export function renderCareerHub(
             </div>
           </div>
 
+          <div style="position:relative;width:236px;height:186px;border-radius:14px;overflow:hidden;border:1px solid rgba(255,140,48,0.45);background:radial-gradient(circle at 50% 25%, rgba(255,140,48,0.2), rgba(5,8,15,0.96));box-shadow:0 16px 40px rgba(0,0,0,0.6);flex-shrink:0;">
+            <div id="hub-3d-player-stage" style="position:absolute;inset:0;"></div>
+            <span style="position:absolute;top:0.45rem;left:0.55rem;z-index:5;font-size:0.64rem;font-weight:800;letter-spacing:0.08em;padding:0.14rem 0.44rem;border-radius:999px;background:rgba(6,10,18,0.82);border:1px solid rgba(251,191,36,0.55);color:#fde68a;pointer-events:none;">● 3D EN VIVO</span>
+          </div>
+
           <div class="hub-hero-cta-box">
             <div class="hero-quick-stats">
               <div class="hq-stat"><strong>${career.careerTotals.games}</strong><span>Partidos</span></div>
@@ -423,6 +438,16 @@ export function renderCareerHub(
         <div id="hub-tab-content"></div>
       </main>
     `;
+
+    // Lazily mount the Live 3D Athlete Showcase inside the Console Hero Banner!
+    const showcaseHost = root.querySelector('#hub-3d-player-stage') as HTMLElement | null;
+    if (showcaseHost) {
+      const myTok = ++showcaseToken;
+      void import('./hubShowcase3d.ts').then(({ mountHubPlayerShowcase3D }) => {
+        if (!hubAlive || myTok !== showcaseToken || !showcaseHost.isConnected) return;
+        showcaseCleanup = mountHubPlayerShowcase3D(showcaseHost, career);
+      });
+    }
 
     root.querySelector('#hero-go-matchday-btn')?.addEventListener('click', () => {
       audio.uiClick();
@@ -1857,4 +1882,8 @@ export function renderCareerHub(
   }
 
   paint();
+  return () => {
+    hubAlive = false;
+    disposeShowcase();
+  };
 }

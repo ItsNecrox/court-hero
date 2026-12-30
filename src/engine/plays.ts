@@ -239,14 +239,18 @@ export function createPlayScenario(params: {
 
   switch (kind) {
     case 'give_and_go': {
-      // Iconic Score! Hero wall-pass / Give & Go: Hero passes to post/wing, then slices backdoor toward the rim!
+      // Iconic Score! Hero wall-pass / Give & Go in authentic 5v5 spacing!
       const actors: CourtActor[] = [
         makeHero(-3.2 * side, 8.2, true, 'dribble', -0.4 * side, 2.3),
         makeMate(1, 2.4 * side, 6.2, 2.6 * side, 5.4),
         makeMate(2, -5.8 * side, 4.4, -6.5 * side, 2.5),
+        makeMate(3, 6.4 * side, 2.6, 6.5 * side, 2.1),
+        makeMate(4, 3.8 * side, 8.4, 4.4 * side, 7.6),
         makeDef(1, -2.0 * side, 6.7, -1.6 * side, 5.6),
         makeDef(2, 1.4 * side, 5.1, 1.8 * side, 4.5),
         makeDef(3, -1.2 * side, 3.6, -1.8 * side, 3.2),
+        makeDef(4, 5.2 * side, 2.9, 5.4 * side, 2.5),
+        makeDef(5, 2.9 * side, 7.2, 3.2 * side, 6.8),
       ];
       return {
         id: `play_${index}_gg`,
@@ -272,14 +276,18 @@ export function createPlayScenario(params: {
     }
 
     case 'spain_swing': {
-      // Multi-pass Score! Hero swing across a crowded defense to find the wide-open corner 3!
+      // Multi-pass Score! Hero 5-Out swing across a 5v5 defense to find the wide-open corner 3!
       const actors: CourtActor[] = [
         makeHero(-4.4 * side, 7.6, true, 'dribble', -5.4 * side, 4.8),
         makeMate(1, 0.2, 7.8, 1.2 * side, 6.9),
         makeMate(2, 5.2 * side, 5.4, 6.55 * side, 2.6),
+        makeMate(3, -6.4 * side, 2.5, -6.5 * side, 2.1),
+        makeMate(4, 1.6 * side, 3.8, 0.6 * side, 2.6),
         makeDef(1, -2.8 * side, 6.2, -2.2 * side, 5.6),
         makeDef(2, 0.4, 5.9, 1.2 * side, 5.3),
         makeDef(3, 3.3 * side, 4.6, 4.4 * side, 3.8),
+        makeDef(4, -5.0 * side, 3.0, -5.2 * side, 2.6),
+        makeDef(5, 0.9 * side, 3.2, 0.4 * side, 2.5),
       ];
       return {
         id: `play_${index}_swing`,
@@ -313,9 +321,13 @@ export function createPlayScenario(params: {
         makeHero(-2.2 * side, 8.6, true, 'dribble', -2.8 * side, 6.5),
         screener,
         makeMate(2, 5.2 * side, 5.2, 6.5 * side, 2.8),
+        makeMate(3, -6.3 * side, 3.0, -6.45 * side, 2.2),
+        makeMate(4, 3.2 * side, 8.2, 4.6 * side, 6.8),
         makeDef(1, -1.6 * side, 7.1, -1.0 * side, 6.4),
         makeDef(2, 0.2 * side, 4.9, 0.4 * side, 3.6),
         makeDef(3, 4.2 * side, 4.5, 5.4 * side, 3.5),
+        makeDef(4, -5.0 * side, 3.2, -5.2 * side, 2.7),
+        makeDef(5, 2.4 * side, 6.8, 3.4 * side, 6.0),
       ];
       return {
         id: `play_${index}_pnr`,
