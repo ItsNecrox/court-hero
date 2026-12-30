@@ -40,10 +40,10 @@ export function openInteractiveTacticalBoard(
 
   const overlay = document.createElement('div');
   overlay.id = 'tactical-board-modal';
-  overlay.className = 'modal-backdrop';
-  overlay.style.zIndex = '60';
+  overlay.style.cssText =
+    'position:fixed;inset:0;z-index:999;display:grid;place-items:center;background:rgba(4,8,14,0.78);backdrop-filter:blur(6px);padding:1rem;';
   overlay.innerHTML = `
-    <div class="modal-card" style="max-width:560px;width:94vw;padding:1rem 1.15rem;background:rgba(12,16,24,0.97);border:1px solid rgba(255,140,48,0.45);">
+    <div class="modal-card" style="max-width:560px;width:min(560px,94vw);max-height:92vh;overflow-y:auto;padding:1rem 1.15rem;border-radius:14px;background:rgba(12,16,24,0.97);border:1px solid rgba(255,140,48,0.45);box-shadow:0 24px 60px rgba(0,0,0,0.65);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.55rem;">
         <div>
           <h3 style="margin:0;font-size:1.1rem;color:#fbbf24;letter-spacing:0.03em;">📋 PIZARRA TÁCTICA INTERACTIVA</h3>

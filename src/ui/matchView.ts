@@ -261,8 +261,8 @@ export function renderMatchView(
         </div>
       </aside>
 
-      <!-- Live TV Broadcast Commentary Ticker (auto-fades cleanly) -->
-      <div id="tv-commentary-bar" style="display:none;position:absolute;left:50%;top:4.1rem;transform:translateX(-50%);z-index:22;max-width:min(720px,92vw);padding:0.42rem 0.9rem;border-radius:999px;background:rgba(8,12,20,0.88);border:1px solid rgba(255,255,255,0.18);backdrop-filter:blur(8px);font-size:0.78rem;color:#f4efe6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,0.45);"></div>
+      <!-- Live TV Broadcast Commentary Ticker (lower-third, auto-fades cleanly without overlapping top HUD) -->
+      <div id="tv-commentary-bar" style="display:none;position:absolute;left:50%;bottom:6.35rem;transform:translateX(-50%);z-index:22;max-width:min(720px,92vw);padding:0.42rem 0.95rem;border-radius:999px;background:rgba(8,12,20,0.9);border:1px solid rgba(255,255,255,0.2);backdrop-filter:blur(8px);font-size:0.8rem;color:#f4efe6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,0.5);"></div>
 
       <!-- Interactive Putback Dunk / Offensive Rebound Prompt -->
       <button type="button" id="putback-rebound-btn" class="hud-pill-btn gold" style="display:none;position:absolute;left:50%;bottom:6.4rem;transform:translateX(-50%);z-index:26;padding:0.65rem 1.3rem;font-size:0.95rem;font-weight:800;letter-spacing:0.04em;box-shadow:0 10px 30px rgba(255,106,26,0.55);border:2px solid #fbbf24;background:rgba(20,16,10,0.92);color:#fef08a;">
