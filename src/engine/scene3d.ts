@@ -414,9 +414,24 @@ export class CourtStage3D {
     });
     this.courtKey = `${options.homeColor}|${options.awayColor}|${options.homeShort}|${options.arenaStyle}`;
 
-    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (512px on High!)
+    // Detect software WebGL (e.g. SwiftShader/llvmpipe) so we keep frame times snappy on every device
+    let isSoftwareGL = false;
+    if (this.renderer) {
+      try {
+        const gl = this.renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const glName = String(
+          (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '',
+        );
+        isSoftwareGL = /swiftshader|llvmpipe|software|basic render/i.test(glName);
+      } catch {
+        isSoftwareGL = false;
+      }
+    }
+
+    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (512px on Hardware High!)
     if (this.graphicsQuality !== 'performance') {
-      const refRes = this.graphicsQuality === 'high' ? 512 : 256;
+      const refRes = this.graphicsQuality === 'high' && !isSoftwareGL ? 512 : 256;
       const reflectorGeo = new THREE.PlaneGeometry(19, 18);
       const reflector = new Reflector(reflectorGeo, {
         clipBias: 0.003,
@@ -431,16 +446,18 @@ export class CourtStage3D {
       this.floorReflector = reflector;
     }
 
-    // Selective Broadcast Post-Processing (UnrealBloomPass for LEDs, spotlights, shot clock & green/fire VFX!)
-    if (this.renderer && this.graphicsQuality === 'high') {
+    // Selective Broadcast Post-Processing (Half-Res UnrealBloomPass for LEDs, spotlights, shot clock & VFX on hardware GPUs!)
+    if (this.renderer && this.graphicsQuality === 'high' && !isSoftwareGL) {
       try {
+        // Cap DPR to 1.5 when post-processing is active so 4K/Retina laptops stay locked at 60 FPS
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         const rt = new THREE.WebGLRenderTarget(640, 360, {
           type: THREE.HalfFloatType,
-          samples: 4,
+          samples: 2,
         });
         const composer = new EffectComposer(this.renderer, rt);
         composer.addPass(new RenderPass(scene, camera));
-        const bloom = new UnrealBloomPass(new THREE.Vector2(640, 360), 0.28, 0.36, 0.90);
+        const bloom = new UnrealBloomPass(new THREE.Vector2(320, 180), 0.26, 0.42, 0.90);
         composer.addPass(bloom);
         composer.addPass(new OutputPass());
         this.composer = composer;
@@ -1468,7 +1485,7 @@ export class CourtStage3D {
           this.composer.setSize(cw, ch);
         }
         if (this.bloomPass) {
-          this.bloomPass.setSize(cw, ch);
+          this.bloomPass.setSize(Math.max(240, Math.round(cw * 0.5)), Math.max(160, Math.round(ch * 0.5)));
         }
       }
     }
