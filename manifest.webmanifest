@@ -1,0 +1,18 @@
+{
+  "name": "Court Hero — Carrera Pro de Baloncesto",
+  "short_name": "Court Hero",
+  "description": "Carrera 3D de baloncesto que combina jugadas tácticas al estilo Score! Hero con simulación profesional y vida fuera de la pista.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0f17",
+  "theme_color": "#0d1118",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
