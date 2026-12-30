@@ -9,9 +9,11 @@ import {
   createBackboardTexture,
   createBasketballBumpTexture,
   createBasketballTexture,
+  createChampionshipBannerTexture,
   createCourtTextures,
   createJumbotronCanvas,
   createLedRibbonTexture,
+  createScorersTableTexture,
   createShotClockCanvas,
   createStanchionPadTexture,
   getArenaBackdropTexture,
@@ -49,15 +51,24 @@ interface VfxParticle {
   b: number;
 }
 
+interface FanSeatAnchor {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  phase: number;
+  scaleY: number;
+}
+
 /**
  * Photorealistic 3D Broadcast WebGL Basketball Stage powered by Three.js:
  * - Studio Arena IBL (PMREMGenerator + RoomEnvironment) + ACES Filmic Tone Mapping + Hardware MSAA
  * - 2048x2048 Photographic Varnished Maple Hardwood with Clearcoat Physical reflections
- * - Seamless 360° Curved Stadium Stands + Hanging Championship Banners + Camera Flashes
- * - Animated scrolling LED Courtside Ribbon Boards, Scorer's Table, Live Team Benches, Sideline Referee & Spotlights
+ * - Multi-Tiered 3D Stadium Architecture: Stepped Lower Stands, VIP Skyboxes, Vomitories, Live Animated 3D Front-Row Crowd,
+ *   Official LED Scorer's Table, Textured Championship & Retired-Jersey Banners & 4-Sided Jumbotron Cube
  * - Realistic 1.98m Microsoft Rocketbox 3D Athletes with Custom 3D Sneakers & Sleeves
  * - 3D VFX Particle Bursts (Green Swish Sparks, Dunk Shockwave, Crossover Chalk, Victory Confetti) & Dynamic Ball Trail
- * - Score! Hero Over-The-Shoulder, Courtside Low-Angle & Broadcast TV Cameras + Slow-Mo Orbital Replay + FOV Kick
+ * - Stable Camera-Lock during Score! Hero Swiping + Courtside & Broadcast TV Cameras + Orbital Replay + FOV Kick
  */
 export class CourtStage3D {
   private container: HTMLElement;
@@ -80,6 +91,9 @@ export class CourtStage3D {
 
   private camPos = new THREE.Vector3(0, 6.2, 14.8);
   private camLook = new THREE.Vector3(0, 1.5, 3.0);
+  private wasAimingLastFrame = false;
+  private aimLockedPos = new THREE.Vector3(0, 6.2, 14.8);
+  private aimLockedLook = new THREE.Vector3(0, 1.5, 3.0);
   private fovKick = 0;
   private lastClockRendered = -999;
   private lastShotClockText = '';
@@ -104,6 +118,17 @@ export class CourtStage3D {
   private refereeRightArm: THREE.Mesh | null = null;
   private refereeSignalTimer = 0;
 
+  // Instanced Animated 3D Front-Row Crowd + Dynamic Celebration LED Rings
+  private fanTorsoMesh: THREE.InstancedMesh | null = null;
+  private fanHeadMesh: THREE.InstancedMesh | null = null;
+  private fanAnchors: FanSeatAnchor[] = [];
+  private fanDummy = new THREE.Object3D();
+  private arenaAccentMats: THREE.MeshBasicMaterial[] = [];
+  private arenaBaseAccentHex = 0xe6b325;
+  private arenaCelebrationTimer = 0;
+  private arenaCelebrationHex = 0x22e58b;
+  private disposableTextures: THREE.Texture[] = [];
+
   private netMesh: THREE.Mesh | null = null;
   private netBasePositions: Float32Array | null = null;
   private backboardMat: THREE.MeshPhysicalMaterial | null = null;
@@ -122,7 +147,7 @@ export class CourtStage3D {
   private flashSeeds: Float32Array | null = null;
   private spotCones: THREE.Mesh[] = [];
 
-  // Score! Hero 3D Curved Aiming Ribbon Arrow + Energy Beads + Target Ring + Cut Lanes + Defense Timing Ring
+  // Score! Hero 3D Curved Aiming Ribbon Arrow + Energy Beads + Target Ring + Pass Rings + Cut Lanes + Defense Timing Ring
   private aimRibbon: THREE.Mesh | null = null;
   private aimRibbonMat: THREE.MeshBasicMaterial | null = null;
   private aimArrowHead: THREE.Mesh | null = null;
@@ -130,6 +155,7 @@ export class CourtStage3D {
   private aimBeadMat: THREE.MeshBasicMaterial | null = null;
   private targetBeacon: THREE.Mesh | null = null;
   private targetBeaconMat: THREE.MeshBasicMaterial | null = null;
+  private passTargetRings: THREE.Mesh[] = [];
   private cutArrowsGroup: THREE.Group | null = null;
   private cutDots: THREE.Mesh[] = [];
   private cutDotGeo: THREE.CircleGeometry | null = null;
@@ -220,9 +246,16 @@ export class CourtStage3D {
     if (kind === 'dunk') {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 4.4);
       this.refereeSignalTimer = 1.4;
+      this.arenaCelebrationTimer = 1.85;
+      this.arenaCelebrationHex = 0xff6a1a;
     } else if (kind === 'green_swish') {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 2.2);
       this.refereeSignalTimer = 1.2;
+      this.arenaCelebrationTimer = 1.45;
+      this.arenaCelebrationHex = 0x22e58b;
+    } else if (kind === 'confetti') {
+      this.arenaCelebrationTimer = 2.4;
+      this.arenaCelebrationHex = 0xf5b700;
     }
 
     const originX = worldPos?.x ?? HOOP_POS.x;
@@ -580,6 +613,23 @@ export class CourtStage3D {
     scene.add(beacon);
     this.targetBeacon = beacon;
     this.targetBeaconMat = beaconMat;
+
+    // Reusable glowing teammate pass-receiver floor rings shown while aiming!
+    const passRingGeo = new THREE.RingGeometry(0.46, 0.58, 32);
+    for (let i = 0; i < 5; i++) {
+      const pMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(passRingGeo, pMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.visible = false;
+      scene.add(ring);
+      this.passTargetRings.push(ring);
+    }
 
     // 8. Defense Timing Ring & Floor Cut Indicators
     const defOuter = new THREE.Mesh(
@@ -1033,15 +1083,189 @@ export class CourtStage3D {
       }
     }
 
-    // 3. SEAMLESS CURVED 360° SLOPED 3D STADIUM BOWL (Zero corner seams, continuous packed arena!)
+    // 2b. Official 3D Courtside Scorer's Table & Press Desk (with glowing LED front + stat laptops!)
+    const scorerTex = createScorersTableTexture(
+      options.homeColor,
+      options.homeShort,
+      isNba ? 'WORLD PRO ARENA' : isGym ? 'PABELLÓN MUNICIPAL' : 'EUROLEAGUE ARENA',
+    );
+    this.disposableTextures.push(scorerTex);
+    const scorerGroup = new THREE.Group();
+    scorerGroup.position.set(8.65, 0, 10.6);
+    scorerGroup.rotation.y = -Math.PI / 2;
+    const deskBase = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.86, 0.72), darkMetal);
+    deskBase.position.y = 0.43;
+    deskBase.castShadow = true;
+    scorerGroup.add(deskBase);
+    const deskFront = new THREE.Mesh(new THREE.PlaneGeometry(4.1, 0.76), new THREE.MeshBasicMaterial({ map: scorerTex }));
+    deskFront.position.set(0, 0.44, 0.365);
+    scorerGroup.add(deskFront);
+    const laptopGlow = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    for (const lx of [-1.25, 0, 1.25]) {
+      const lapBase = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.025, 0.24), darkMetal);
+      lapBase.position.set(lx, 0.875, 0.05);
+      scorerGroup.add(lapBase);
+      const lapScreen = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.22, 0.02), darkMetal);
+      lapScreen.position.set(lx, 0.98, -0.06);
+      lapScreen.rotation.x = -0.22;
+      scorerGroup.add(lapScreen);
+      const lapDisplay = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.18), laptopGlow);
+      lapDisplay.position.set(lx, 0.98, -0.048);
+      lapDisplay.rotation.x = -0.22;
+      scorerGroup.add(lapDisplay);
+    }
+    scene.add(scorerGroup);
+
+    // 3. MULTI-TIERED 3D STADIUM ARCHITECTURE: Stepped Lower Bowl Stands + VIP Courtside Row + Live Animated 3D Crowd!
+    const baseAccentHex = isNba ? 0xe6b325 : isGym ? 0xff9a3c : new THREE.Color(options.homeColor).getHex();
+    this.arenaBaseAccentHex = baseAccentHex;
+    const makeAccentMat = (side: THREE.Side = THREE.FrontSide) => {
+      const m = new THREE.MeshBasicMaterial({ color: baseAccentHex, side });
+      this.arenaAccentMats.push(m);
+      return m;
+    };
+
+    const riserMat = new THREE.MeshStandardMaterial({
+      color: isGym ? 0x5c422c : 0x161b26,
+      roughness: isGym ? 0.72 : 0.85,
+      metalness: isGym ? 0.05 : 0.22,
+    });
+    const seatRowMat = new THREE.MeshStandardMaterial({
+      color: isGym ? 0x875e38 : new THREE.Color(options.homeColor).multiplyScalar(0.38),
+      roughness: 0.62,
+      metalness: 0.1,
+    });
+    const aisleStepMat = makeAccentMat(THREE.FrontSide);
+
+    // 3 real 3D physical lower-bowl terraces behind the baseline AND along both sidelines
+    const fanAnchors: FanSeatAnchor[] = [];
+    for (let tier = 0; tier < 3; tier++) {
+      const riserH = 0.56 + tier * 0.58;
+      const baseZ = -2.42 - tier * 0.88;
+      // Baseline stepped concrete/timber terrace + bench/seat rail
+      const baseTier = new THREE.Mesh(new THREE.BoxGeometry(22.4, riserH, 0.86), riserMat);
+      baseTier.position.set(0, riserH * 0.5, baseZ);
+      baseTier.receiveShadow = true;
+      scene.add(baseTier);
+
+      const baseSeats = new THREE.Mesh(new THREE.BoxGeometry(21.6, 0.16, 0.36), seatRowMat);
+      baseSeats.position.set(0, riserH + 0.08, baseZ + 0.16);
+      scene.add(baseSeats);
+
+      // Populate live 3D front-row spectators across baseline tiers (skip center aisle strips!)
+      for (let fx = -9.4; fx <= 9.4; fx += 0.98) {
+        if (Math.abs(fx - -5.0) < 0.45 || Math.abs(fx - 5.0) < 0.45) continue;
+        fanAnchors.push({
+          x: fx + ((tier % 2) * 0.22 - 0.11),
+          y: riserH,
+          z: baseZ + 0.14,
+          rotY: 0,
+          phase: fx * 1.73 + tier * 2.41,
+          scaleY: 0.92 + Math.abs(Math.sin(fx * 5.1 + tier)) * 0.18,
+        });
+      }
+
+      // Left & right sideline stepped terraces
+      for (const side of [-1, 1] as const) {
+        const sx = side * (10.42 + tier * 0.88);
+        const sideTier = new THREE.Mesh(new THREE.BoxGeometry(0.86, riserH, 18.8), riserMat);
+        sideTier.position.set(sx, riserH * 0.5, 7.2);
+        sideTier.receiveShadow = true;
+        scene.add(sideTier);
+
+        const sideSeats = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 18.2), seatRowMat);
+        sideSeats.position.set(sx - side * 0.16, riserH + 0.08, 7.2);
+        scene.add(sideSeats);
+
+        if (tier < 2) {
+          for (let fz = 0.2; fz <= 12.6; fz += 1.38) {
+            if (Math.abs(fz - 6.4) < 0.55) continue;
+            fanAnchors.push({
+              x: sx - side * 0.14,
+              y: riserH,
+              z: fz,
+              rotY: side === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
+              phase: fz * 1.91 + side * 3.1 + tier,
+              scaleY: 0.92 + Math.abs(Math.cos(fz * 4.3 + tier)) * 0.18,
+            });
+          }
+        }
+      }
+    }
+
+    // Illuminated LED Stair Aisle Strips cutting cleanly through the lower stands (classic arena depth!)
+    for (const ax of [-5.0, 5.0]) {
+      for (let step = 0; step < 3; step++) {
+        const ledStep = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.06), aisleStepMat);
+        ledStep.position.set(ax, 0.58 + step * 0.58, -1.98 - step * 0.88);
+        scene.add(ledStep);
+      }
+    }
+
+    // Instanced Animated 3D Spectators (only 2 draw calls for ~96 live cheering fans in front rows!)
+    this.fanAnchors = fanAnchors;
+    if (fanAnchors.length > 0) {
+      const torsoGeo = new THREE.BoxGeometry(0.34, 0.44, 0.2);
+      const headGeo = new THREE.SphereGeometry(0.115, 8, 7);
+      const fanTorsoMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+      const fanHeadMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+      const torsoInst = new THREE.InstancedMesh(torsoGeo, fanTorsoMat, fanAnchors.length);
+      const headInst = new THREE.InstancedMesh(headGeo, fanHeadMat, fanAnchors.length);
+
+      const homeCol = new THREE.Color(options.homeColor);
+      const awayCol = new THREE.Color(options.awayColor);
+      const jerseyPalette = [
+        homeCol,
+        homeCol.clone().multiplyScalar(0.72),
+        new THREE.Color(0x1f2533),
+        new THREE.Color(0x2c3345),
+        new THREE.Color(0xe6e1d8),
+        awayCol.clone().multiplyScalar(0.82),
+        new THREE.Color(0x3a2a24),
+      ];
+      const skinPalette = [
+        new THREE.Color(0xdca982),
+        new THREE.Color(0xbf845b),
+        new THREE.Color(0x8a5636),
+        new THREE.Color(0x633b23),
+        new THREE.Color(0xe8be9c),
+      ];
+
+      for (let i = 0; i < fanAnchors.length; i++) {
+        const a = fanAnchors[i];
+        this.fanDummy.position.set(a.x, a.y + 0.34 * a.scaleY, a.z);
+        this.fanDummy.rotation.set(0, a.rotY, 0);
+        this.fanDummy.scale.set(1, a.scaleY, 1);
+        this.fanDummy.updateMatrix();
+        torsoInst.setMatrixAt(i, this.fanDummy.matrix);
+        torsoInst.setColorAt(i, jerseyPalette[i % jerseyPalette.length]);
+
+        this.fanDummy.position.set(a.x, a.y + 0.67 * a.scaleY, a.z);
+        this.fanDummy.scale.set(1, 1, 1);
+        this.fanDummy.updateMatrix();
+        headInst.setMatrixAt(i, this.fanDummy.matrix);
+        headInst.setColorAt(i, skinPalette[(i * 3 + 1) % skinPalette.length]);
+      }
+      torsoInst.instanceMatrix.needsUpdate = true;
+      headInst.instanceMatrix.needsUpdate = true;
+      if (torsoInst.instanceColor) torsoInst.instanceColor.needsUpdate = true;
+      if (headInst.instanceColor) headInst.instanceColor.needsUpdate = true;
+      scene.add(torsoInst);
+      scene.add(headInst);
+      this.fanTorsoMesh = torsoInst;
+      this.fanHeadMesh = headInst;
+    }
+
+    // 3b. SEAMLESS CURVED 360° UPPER STADIUM BOWL behind the physical lower terraces (pushed slightly back for true depth!)
     const crowdTex = getArenaBackdropTexture(style);
     const bowlTex = crowdTex.clone();
     bowlTex.needsUpdate = true;
     bowlTex.wrapS = THREE.RepeatWrapping;
     bowlTex.wrapT = THREE.ClampToEdgeWrapping;
     bowlTex.repeat.set(isGym ? 5 : 6, 1);
+    this.disposableTextures.push(bowlTex);
 
-    const standBrightness = isGym ? 0xdad2c8 : isNba ? 0xc0cae0 : 0xc8d0de;
+    const standBrightness = isGym ? 0xdad2c8 : isNba ? 0xb4c0d8 : 0xc2cad8;
     const bowlMat = new THREE.MeshStandardMaterial({
       map: bowlTex,
       color: standBrightness,
@@ -1051,71 +1275,126 @@ export class CourtStage3D {
       side: THREE.BackSide,
     });
 
-    // Smoothly sloped inner stadium bowl (radius flares from 12.2m courtside up to 17.6m upper concourse)
-    const bowlGeo = new THREE.CylinderGeometry(17.6, 12.2, 11.4, 56, 1, true);
+    const bowlGeo = new THREE.CylinderGeometry(19.2, 13.8, 12.0, 56, 1, true);
     const stadiumBowl = new THREE.Mesh(bowlGeo, bowlMat);
-    stadiumBowl.scale.set(1.10, 1.0, 0.84);
-    stadiumBowl.position.set(0, 5.4, 5.4);
+    stadiumBowl.scale.set(1.08, 1.0, 0.86);
+    stadiumBowl.position.set(0, 6.2, 5.4);
     scene.add(stadiumBowl);
 
-    // Architectural dark steel concourse fascia ring + glowing 360° upper-deck LED ribbon!
-    const fasciaRingGeo = new THREE.CylinderGeometry(15.65, 15.35, 0.56, 56, 1, true);
+    // Architectural Upper-Deck Balcony Fascia + 360° Reactive LED Ribbon + VIP Glass Skyboxes / Gym Windows!
+    const fasciaRingGeo = new THREE.CylinderGeometry(16.85, 16.5, 0.72, 56, 1, true);
     const fasciaRing = new THREE.Mesh(
       fasciaRingGeo,
-      new THREE.MeshStandardMaterial({ color: 0x0b0f18, roughness: 0.45, metalness: 0.65, side: THREE.BackSide }),
+      new THREE.MeshStandardMaterial({ color: isGym ? 0x2a231c : 0x0a0e17, roughness: 0.45, metalness: 0.65, side: THREE.BackSide }),
     );
-    fasciaRing.scale.set(1.10, 1.0, 0.84);
-    fasciaRing.position.set(0, 6.75, 5.4);
+    fasciaRing.scale.set(1.08, 1.0, 0.86);
+    fasciaRing.position.set(0, 6.55, 5.4);
     scene.add(fasciaRing);
 
-    const ledRingGeo = new THREE.CylinderGeometry(15.32, 15.26, 0.14, 56, 1, true);
-    const ledRing = new THREE.Mesh(
-      ledRingGeo,
-      new THREE.MeshBasicMaterial({
-        color: isNba ? 0xe6b325 : isGym ? 0xff9a3c : options.homeColor,
-        side: THREE.BackSide,
-      }),
-    );
-    ledRing.scale.set(1.10, 1.0, 0.84);
-    ledRing.position.set(0, 6.72, 5.4);
+    const ledRingGeo = new THREE.CylinderGeometry(16.46, 16.38, 0.18, 56, 1, true);
+    const ledRing = new THREE.Mesh(ledRingGeo, makeAccentMat(THREE.BackSide));
+    ledRing.scale.set(1.08, 1.0, 0.86);
+    ledRing.position.set(0, 6.52, 5.4);
     scene.add(ledRing);
+
+    if (isGym) {
+      // Municipal Gym Identity: Warm high clerestory windows & timber architectural ribs!
+      const windowMat = new THREE.MeshBasicMaterial({ color: 0xffe4b8, transparent: true, opacity: 0.46 });
+      const timberRibMat = new THREE.MeshStandardMaterial({ color: 0x4f3622, roughness: 0.78 });
+      for (let i = -3; i <= 3; i++) {
+        const wx = i * 3.1;
+        const winPane = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.25), windowMat);
+        winPane.position.set(wx, 8.65, -7.8);
+        scene.add(winPane);
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.24, 6.5, 0.32), timberRibMat);
+        rib.position.set(wx + 1.55, 7.6, -7.6);
+        scene.add(rib);
+      }
+    } else {
+      // Pro EuroLeague & NBA Arena Identity: Illuminated VIP Skybox Suites + Recessed Vomitory Tunnels!
+      const skyboxGlassMat = new THREE.MeshBasicMaterial({
+        color: isNba ? 0xffefc9 : 0xdce8ff,
+        transparent: true,
+        opacity: isNba ? 0.32 : 0.22,
+      });
+      const skyboxFrameMat = new THREE.MeshStandardMaterial({ color: 0x101521, roughness: 0.42, metalness: 0.75 });
+      for (let i = -4; i <= 4; i++) {
+        const sx = i * 2.55;
+        const suiteBox = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.15, 0.16), skyboxFrameMat);
+        suiteBox.position.set(sx, 7.52, -7.45);
+        scene.add(suiteBox);
+        const suiteGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.96, 0.84), skyboxGlassMat);
+        suiteGlass.position.set(sx, 7.52, -7.35);
+        scene.add(suiteGlass);
+      }
+      // Illuminated Player / Crowd Vomitory Tunnels under the upper fascia (left & right corners behind basket)
+      const tunnelDarkMat = new THREE.MeshStandardMaterial({ color: 0x05070b, roughness: 0.95 });
+      const tunnelGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe8bd, transparent: true, opacity: 0.65 });
+      for (const vx of [-7.8, 7.8]) {
+        const vomFrame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.2, 0.5), skyboxFrameMat);
+        vomFrame.position.set(vx, 3.1, -5.65);
+        scene.add(vomFrame);
+        const vomOpening = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.85), tunnelDarkMat);
+        vomOpening.position.set(vx, 2.95, -5.38);
+        scene.add(vomOpening);
+        const vomStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 0.12), tunnelGlowMat);
+        vomStrip.position.set(vx, 3.82, -5.36);
+        scene.add(vomStrip);
+      }
+    }
 
     // Dark architectural arena ceiling dome cap so upper rafters never show empty void
     const roofCap = new THREE.Mesh(
-      new THREE.CircleGeometry(22, 32),
+      new THREE.CircleGeometry(24, 32),
       new THREE.MeshStandardMaterial({ color: 0x070a10, roughness: 0.95, side: THREE.DoubleSide }),
     );
     roofCap.rotation.x = Math.PI / 2;
-    roofCap.position.set(0, 11.75, 5.0);
+    roofCap.position.set(0, 12.1, 5.0);
     scene.add(roofCap);
 
-    // Hanging Championship Rafters & Retired Jersey Banners suspended behind the basket (visible in Score! Hero framing!)
-    const bannerColors = [options.homeColor, '#e6b325', '#f4efe6', options.homeColor, '#e6b325', options.awayColor];
-    const bannerMatCache = bannerColors.map(
-      (hex) =>
-        new THREE.MeshStandardMaterial({
-          color: new THREE.Color(hex),
-          roughness: 0.78,
-          metalness: 0.08,
-          side: THREE.DoubleSide,
-        }),
-    );
-    for (let i = 0; i < 6; i++) {
+    // 3c. High-Detail Textured Championship & Retired-Jersey Banners suspended in the rafters!
+    const bannerSpecs = [
+      { bg: options.homeColor, accent: '#e6b325', title: 'CAMPEÓN', sub: '2024', retired: false },
+      { bg: '#161d2c', accent: '#e6b325', title: '#23', sub: 'LEYENDA', retired: true },
+      { bg: '#e6b325', accent: '#121722', title: 'COPA', sub: '2023', retired: false },
+      { bg: options.homeColor, accent: '#f4efe6', title: 'FINALS', sub: '2025', retired: false },
+      { bg: '#161d2c', accent: '#38bdf8', title: '#9', sub: 'CAPITÁN', retired: true },
+      { bg: options.awayColor, accent: '#e6b325', title: 'MVP', sub: '2026', retired: false },
+    ];
+    const rodMat = new THREE.MeshStandardMaterial({ color: 0xc2cbd8, roughness: 0.3, metalness: 0.85 });
+    for (let i = 0; i < bannerSpecs.length; i++) {
+      const spec = bannerSpecs[i];
       const bx = -7.2 + i * 2.88;
-      const banner = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.65), bannerMatCache[i]);
-      banner.position.set(bx, 7.35, -3.4);
+      const bTex = createChampionshipBannerTexture({
+        bgColor: spec.bg,
+        accentColor: spec.accent,
+        clubShort: options.homeShort,
+        title: spec.title,
+        subtitle: spec.sub,
+        isRetiredJersey: spec.retired,
+      });
+      this.disposableTextures.push(bTex);
+      const bMat = new THREE.MeshStandardMaterial({
+        map: bTex,
+        roughness: 0.72,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      const banner = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 1.72), bMat);
+      banner.position.set(bx, 7.25, -4.1);
       scene.add(banner);
-      // Gold horizontal trim bar at bottom of banner
-      const trim = new THREE.Mesh(
-        new THREE.BoxGeometry(1.08, 0.07, 0.04),
-        new THREE.MeshStandardMaterial({ color: 0xe6b325, roughness: 0.35, metalness: 0.7 }),
-      );
-      trim.position.set(bx, 6.52, -3.38);
-      scene.add(trim);
+      // Top & bottom metallic hanging rods
+      const topRod = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.24, 8), rodMat);
+      topRod.rotation.z = Math.PI / 2;
+      topRod.position.set(bx, 8.12, -4.08);
+      scene.add(topRod);
+      const bottomRod = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.06, 0.04), new THREE.MeshStandardMaterial({ color: 0xe6b325, roughness: 0.35, metalness: 0.72 }));
+      bottomRod.position.set(bx, 6.38, -4.08);
+      scene.add(bottomRod);
     }
 
     // 4. Twinkling Crowd Camera Flashes (Subtle real-arena stadium atmosphere!)
-    const flashCount = isGym ? 14 : 65;
+    const flashCount = isGym ? 14 : 72;
     const flashPos = new Float32Array(flashCount * 3);
     const flashCol = new Float32Array(flashCount * 3);
     const flashSeeds = new Float32Array(flashCount);
@@ -1123,12 +1402,12 @@ export class CourtStage3D {
       const onBack = i < flashCount * 0.65;
       if (onBack) {
         flashPos[i * 3] = lerp(-12.5, 12.5, Math.abs(Math.sin(i * 19.3)));
-        flashPos[i * 3 + 1] = lerp(1.5, 8.8, Math.abs(Math.cos(i * 11.7)));
-        flashPos[i * 3 + 2] = -2.8 - (flashPos[i * 3 + 1] - 1.5) * 0.45;
+        flashPos[i * 3 + 1] = lerp(1.6, 8.8, Math.abs(Math.cos(i * 11.7)));
+        flashPos[i * 3 + 2] = -3.4 - (flashPos[i * 3 + 1] - 1.6) * 0.45;
       } else {
         const side = i % 2 === 0 ? -1 : 1;
         flashPos[i * 3 + 1] = lerp(1.6, 8.0, Math.abs(Math.sin(i * 17.1)));
-        flashPos[i * 3] = side * (10.5 + (flashPos[i * 3 + 1] - 1.6) * 0.44);
+        flashPos[i * 3] = side * (11.2 + (flashPos[i * 3 + 1] - 1.6) * 0.44);
         flashPos[i * 3 + 2] = lerp(-1.5, 11.5, Math.abs(Math.cos(i * 29.3)));
       }
       flashCol[i * 3] = 0.05;
@@ -1156,14 +1435,14 @@ export class CourtStage3D {
     // 5. Overhead Steel Arena Roof Trusses & Glowing Emissive LED Floodlight Banks
     const trussMat = new THREE.MeshStandardMaterial({ color: 0x10141c, roughness: 0.6, metalness: 0.7 });
     const fixtureMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb });
-    for (const tz of [-3.0, 2.5, 8.5]) {
+    for (const tz of [-3.5, 2.5, 8.5]) {
       const beam = new THREE.Mesh(new THREE.BoxGeometry(28, 0.28, 0.28), trussMat);
-      beam.position.set(0, 11.4, tz);
+      beam.position.set(0, 11.6, tz);
       scene.add(beam);
 
       for (const fx of [-8.0, -3.2, 3.2, 8.0]) {
-        const lightPanel = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, 0.45), fixtureMat);
-        lightPanel.position.set(fx, 11.2, tz);
+        const lightPanel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.14, 0.48), fixtureMat);
+        lightPanel.position.set(fx, 11.4, tz);
         scene.add(lightPanel);
       }
     }
@@ -1214,33 +1493,57 @@ export class CourtStage3D {
       this.spotCones.push(cone);
     }
 
-    // 6. Center-Hung Pro 3D Arena Jumbotron (Sleek Pro Frame + Suspension Cables)
+    // 6. Monumental 4-Sided Pro 3D Arena Jumbotron Cube + Dual Reactive LED Halo Rings!
     const jb = createJumbotronCanvas();
     this.jumbotronCtx = jb.ctx;
     this.jumbotronTex = jb.texture;
     const jbGroup = new THREE.Group();
-    const jbW = isNba ? 5.6 : 4.6;
-    const jbH = isNba ? 1.7 : 1.45;
-    const jbBody = new THREE.Mesh(
-      new THREE.BoxGeometry(jbW, jbH, 1.3),
-      new THREE.MeshStandardMaterial({ color: 0x0a0d14, roughness: 0.38, metalness: 0.72 }),
-    );
+    const jbW = isNba ? 5.8 : isGym ? 4.2 : 5.0;
+    const jbH = isNba ? 1.85 : isGym ? 1.35 : 1.58;
+    const jbDepth = isGym ? 1.4 : 2.6;
+    const jbChassisMat = new THREE.MeshStandardMaterial({ color: 0x0a0d14, roughness: 0.36, metalness: 0.78 });
+    const jbBody = new THREE.Mesh(new THREE.BoxGeometry(jbW, jbH, jbDepth), jbChassisMat);
     jbGroup.add(jbBody);
-    const jbScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(jbW - 0.16, jbH - 0.16),
-      new THREE.MeshBasicMaterial({ map: jb.texture }),
-    );
-    jbScreen.position.z = 0.66;
-    jbGroup.add(jbScreen);
+
+    const jbScreenMat = new THREE.MeshBasicMaterial({ map: jb.texture });
+    // Front & Back HD LED Screens
+    const jbFront = new THREE.Mesh(new THREE.PlaneGeometry(jbW - 0.18, jbH - 0.18), jbScreenMat);
+    jbFront.position.z = jbDepth * 0.5 + 0.02;
+    jbGroup.add(jbFront);
+    const jbBack = new THREE.Mesh(new THREE.PlaneGeometry(jbW - 0.18, jbH - 0.18), jbScreenMat);
+    jbBack.rotation.y = Math.PI;
+    jbBack.position.z = -(jbDepth * 0.5 + 0.02);
+    jbGroup.add(jbBack);
+
+    // Left & Right Side HD Screens (for authentic 4-sided NBA cube seen in Courtside & Replay orbits!)
+    if (!isGym) {
+      const jbLeft = new THREE.Mesh(new THREE.PlaneGeometry(jbDepth - 0.18, jbH - 0.22), jbScreenMat);
+      jbLeft.rotation.y = -Math.PI / 2;
+      jbLeft.position.x = -(jbW * 0.5 + 0.02);
+      jbGroup.add(jbLeft);
+      const jbRight = new THREE.Mesh(new THREE.PlaneGeometry(jbDepth - 0.18, jbH - 0.22), jbScreenMat);
+      jbRight.rotation.y = Math.PI / 2;
+      jbRight.position.x = jbW * 0.5 + 0.02;
+      jbGroup.add(jbRight);
+    }
+
+    // Upper & Lower Glowing Celebration LED Accent Collars around the Jumbotron!
+    const jbCollarMat = makeAccentMat(THREE.FrontSide);
+    const topCollar = new THREE.Mesh(new THREE.BoxGeometry(jbW + 0.16, 0.12, jbDepth + 0.16), jbCollarMat);
+    topCollar.position.y = jbH * 0.5 + 0.08;
+    jbGroup.add(topCollar);
+    const botCollar = new THREE.Mesh(new THREE.BoxGeometry(jbW * 0.92, 0.14, jbDepth * 0.92), jbCollarMat);
+    botCollar.position.y = -(jbH * 0.5 + 0.1);
+    jbGroup.add(botCollar);
 
     // Steel suspension cables holding the Jumbotron to the roof trusses
     for (const cx of [-jbW * 0.36, jbW * 0.36]) {
-      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 4.2, 6), trussMat);
-      cable.position.set(cx, jbH * 0.5 + 2.1, 0);
+      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 4.4, 6), trussMat);
+      cable.position.set(cx, jbH * 0.5 + 2.2, 0);
       jbGroup.add(cable);
     }
 
-    jbGroup.position.set(0, isNba ? 7.8 : 7.0, -1.9);
+    jbGroup.position.set(0, isNba ? 7.95 : 7.15, -1.9);
     scene.add(jbGroup);
   }
 
@@ -1533,7 +1836,7 @@ export class CourtStage3D {
       posAttr.needsUpdate = true;
     }
 
-    // 6. Animate Twinkling Crowd Camera Flashes & Subtle Spotlight Sweep
+    // 6. Animate Twinkling Crowd Camera Flashes, Reactive Celebration LED Rings, Live 3D Spectators & Spotlight Sweep
     if (this.flashPoints && this.flashBaseColors && this.flashSeeds) {
       const colAttr = this.flashPoints.geometry.attributes.color as THREE.BufferAttribute;
       const arr = colAttr.array as Float32Array;
@@ -1548,17 +1851,56 @@ export class CourtStage3D {
       colAttr.needsUpdate = true;
     }
 
+    // Reactive Arena Celebration LED Rings (upper fascia, stair strips & Jumbotron halo pulse on swishes/dunks!)
+    if (this.arenaAccentMats.length > 0) {
+      if (this.arenaCelebrationTimer > 0) {
+        this.arenaCelebrationTimer = Math.max(0, this.arenaCelebrationTimer - dt);
+        const flashOn = Math.sin(state.time * 22) > 0;
+        const hex = flashOn ? this.arenaCelebrationHex : 0xffffff;
+        for (const m of this.arenaAccentMats) m.color.setHex(hex);
+      } else {
+        for (const m of this.arenaAccentMats) m.color.setHex(this.arenaBaseAccentHex);
+      }
+    }
+
+    // Animate Live 3D Front-Row Spectators (idle subtle sway -> stand & bounce on high excitement!)
+    if (this.fanTorsoMesh && this.fanHeadMesh && this.fanAnchors.length > 0 && !this.reducedMotion) {
+      const excited = clamp((state.crowdExcitement - 0.35) / 0.65, 0, 1);
+      const cheerRate = 5.5 + excited * 7.0;
+      for (let i = 0; i < this.fanAnchors.length; i++) {
+        const a = this.fanAnchors[i];
+        const hop = excited > 0.12
+          ? Math.abs(Math.sin(state.time * cheerRate + a.phase)) * (0.14 + excited * 0.24)
+          : Math.sin(state.time * 1.9 + a.phase) * 0.015;
+        const standLift = excited * 0.14;
+        const sway = Math.sin(state.time * (2.2 + excited * 4.5) + a.phase) * (0.04 + excited * 0.08);
+        this.fanDummy.position.set(a.x, a.y + 0.34 * a.scaleY + standLift + hop, a.z);
+        this.fanDummy.rotation.set(0, a.rotY, sway);
+        this.fanDummy.scale.set(1, a.scaleY, 1);
+        this.fanDummy.updateMatrix();
+        this.fanTorsoMesh.setMatrixAt(i, this.fanDummy.matrix);
+
+        this.fanDummy.position.set(a.x, a.y + 0.67 * a.scaleY + standLift + hop * 1.06, a.z);
+        this.fanDummy.rotation.set(0, a.rotY, 0);
+        this.fanDummy.scale.set(1, 1, 1);
+        this.fanDummy.updateMatrix();
+        this.fanHeadMesh.setMatrixAt(i, this.fanDummy.matrix);
+      }
+      this.fanTorsoMesh.instanceMatrix.needsUpdate = true;
+      this.fanHeadMesh.instanceMatrix.needsUpdate = true;
+    }
+
     for (let i = 0; i < this.spotCones.length; i++) {
       this.spotCones[i].rotation.z = Math.sin(state.time * 0.55 + i * 1.6) * 0.09;
     }
 
-    // 7. Score! Hero 3D Trajectory Beads & Target Beacon
-    this.updateAim3D(state);
+    // 7. Score! Hero 3D Trajectory Beads, Target Beacon & Open Teammate Pass Guide Rings
+    this.updateAim3D(state, Boolean(extra.isAiming));
 
     // 8. 3D Tactical Floor Overlays & Defense Timing Ring
     this.updateTacticalOverlays3D(state);
 
-    // 9. Dynamic Score! Hero Broadcast Camera Choreography
+    // 9. Dynamic Score! Hero Broadcast Camera Choreography (100% locked while swiping!)
     this.updateDynamicCamera(state, Boolean(extra.isAiming), dt);
 
     // 10. Render Crisp Photorealistic 3D Frame with Hardware MSAA & ACES Filmic Tone Mapping
@@ -1568,9 +1910,38 @@ export class CourtStage3D {
     this.renderHudOverlay(state, dpr);
   }
 
-  private updateAim3D(state: RenderContextState): void {
+  private updateAim3D(state: RenderContextState, isAiming: boolean): void {
+    // Show glowing teammate receiver rings on the court whenever dragging so pass targets are crystal clear!
+    let ringIdx = 0;
+    if (isAiming && !state.replayActive && state.ball.mode === 'held') {
+      const selectedId = state.aim?.targetActorId;
+      for (const a of state.actors) {
+        if (a.team !== 'offense' || a.hasBall || ringIdx >= this.passTargetRings.length) continue;
+        const ring = this.passTargetRings[ringIdx++];
+        const isLocked = selectedId === a.id;
+        ring.position.set(a.pos.x, 0.032, a.pos.y);
+        const pulse = isLocked ? 1.24 + Math.sin(state.time * 12) * 0.14 : 0.94 + Math.sin(state.time * 5 + ringIdx) * 0.06;
+        ring.scale.set(pulse, pulse, 1);
+        const mat = ring.material as THREE.MeshBasicMaterial;
+        mat.color.setHex(isLocked ? 0x22e58b : 0x38bdf8);
+        mat.opacity = isLocked ? 0.92 : 0.42;
+        ring.visible = true;
+      }
+    }
+    for (let i = ringIdx; i < this.passTargetRings.length; i++) {
+      this.passTargetRings[i].visible = false;
+    }
+
     const aim = state.aim;
-    if (!aim || aim.points.length < 2 || !this.aimBeadMat || !this.targetBeacon || !this.targetBeaconMat || !this.scene) {
+    if (
+      !aim ||
+      aim.kind === 'cancel' ||
+      aim.points.length < 2 ||
+      !this.aimBeadMat ||
+      !this.targetBeacon ||
+      !this.targetBeaconMat ||
+      !this.scene
+    ) {
       for (const b of this.aimBeads) b.visible = false;
       if (this.targetBeacon) this.targetBeacon.visible = false;
       if (this.aimRibbon) this.aimRibbon.visible = false;
@@ -1581,11 +1952,13 @@ export class CourtStage3D {
     const colHex =
       aim.kind === 'dunk' || aim.kind === 'lob'
         ? 0xff9f1c
-        : aim.quality >= 0.72
-          ? 0x22e58b
-          : aim.quality >= 0.45
-            ? 0xf5b700
-            : 0xff453a;
+        : aim.kind === 'drive'
+          ? 0x38bdf8
+          : aim.quality >= 0.72
+            ? 0x22e58b
+            : aim.quality >= 0.45
+              ? 0xf5b700
+              : 0xff453a;
 
     if (this.aimRibbonMat) this.aimRibbonMat.color.setHex(colHex);
     this.aimBeadMat.color.setHex(0xffffff);
@@ -1712,6 +2085,14 @@ export class CourtStage3D {
     const holder = state.actors.find((a) => a.hasBall) ?? hero;
     const b = state.ball;
 
+    // ROCK-SOLID SCORE! HERO CAMERA LOCK: freeze camera framing the instant user starts swiping
+    // so the hoop, teammates, and court floor NEVER drift out from underneath their finger/mouse!
+    if (isAiming && !this.wasAimingLastFrame) {
+      this.aimLockedPos.copy(this.camPos);
+      this.aimLockedLook.copy(this.camLook);
+    }
+    this.wasAimingLastFrame = isAiming;
+
     const desiredPos = new THREE.Vector3();
     const desiredLook = new THREE.Vector3();
 
@@ -1727,6 +2108,10 @@ export class CourtStage3D {
       const angle = state.time * 1.15;
       desiredPos.set(Math.sin(angle) * 5.2, 3.15 + Math.cos(angle * 0.7) * 0.6, HOOP_POS.y + Math.cos(angle) * 5.4 + 2.2);
       desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.35), lerp(2.55, b.pos.z, 0.42), lerp(HOOP_POS.y, b.pos.y, 0.35));
+    } else if (isAiming) {
+      // Hold rock-steady on the locked pre-drag view so swipe targeting is 100% predictable!
+      desiredPos.copy(this.aimLockedPos);
+      desiredLook.copy(this.aimLockedLook);
     } else if (this.cameraMode === 'broadcast') {
       // Elevated TV Broadcast Camera
       const panX = clamp(b.pos.x * 0.34, -2.6, 2.6);
@@ -1739,34 +2124,11 @@ export class CourtStage3D {
       desiredPos.set(clamp(focusX * 0.62 + 3.2, -7.2, 7.6), 2.15, clamp(focusY + 6.4, 8.6, 15.6));
       desiredLook.set(lerp(focusX, HOOP_POS.x, 0.58), 2.1, lerp(focusY, HOOP_POS.y, 0.58));
     } else {
-      // ====== SIGNATURE SCORE! HERO RAY-ALIGNED BEHIND-THE-SHOULDER CAMERA ======
+      // ====== SIGNATURE SCORE! HERO RAY-ALIGNED BEHIND-THE-PLAYER CAMERA ======
       if (b.mode === 'shot' || b.mode === 'lob' || b.mode === 'dunk') {
         const bx = clamp(b.pos.x * 0.55, -4.4, 4.4);
         desiredPos.set(bx, 4.1 + clamp(b.pos.z * 0.26, 0, 1.8), clamp(b.pos.y + 8.4, 9.6, 16.2));
         desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.42), lerp(2.85, b.pos.z, 0.38), lerp(HOOP_POS.y, b.pos.y, 0.4));
-      } else if (isAiming && holder) {
-        // True Score! Hero over-the-shoulder framing along the exact ray from hoop through the ball-handler!
-        const tgtX = state.aim?.targetPos ? lerp(HOOP_POS.x, state.aim.targetPos.x, 0.45) : HOOP_POS.x;
-        const tgtZ = state.aim?.targetPos ? lerp(HOOP_POS.y, state.aim.targetPos.y, 0.45) : HOOP_POS.y;
-        const dx = tgtX - holder.pos.x;
-        const dz = tgtZ - holder.pos.y;
-        const len = Math.max(0.5, Math.hypot(dx, dz));
-        const ux = dx / len;
-        const uz = dz / len;
-        // Right-perpendicular offset so camera peers cleanly over the player's shooting shoulder
-        const rightX = -uz * 0.58;
-        const rightZ = ux * 0.58;
-        const distBack = 6.4;
-        desiredPos.set(
-          clamp(holder.pos.x - ux * distBack + rightX, -8.2, 8.2),
-          3.55,
-          clamp(holder.pos.y - uz * distBack + rightZ, 8.8, 17.4),
-        );
-        desiredLook.set(
-          lerp(holder.pos.x, tgtX, 0.56),
-          2.45,
-          lerp(holder.pos.y, tgtZ, 0.56),
-        );
       } else if (holder) {
         // Dynamic Score! Hero behind-the-player action view keeping both ball-handler and hoop cleanly in frame
         const dx = HOOP_POS.x - holder.pos.x;
@@ -1803,7 +2165,7 @@ export class CourtStage3D {
       this.camera.updateProjectionMatrix();
     }
 
-    const damp = clamp(dt * (isAiming ? 6.0 : 4.2), 0, 1);
+    const damp = clamp(dt * (isAiming ? 16.0 : 4.2), 0, 1);
     this.camPos.lerp(desiredPos, damp);
     this.camLook.lerp(desiredLook, damp);
     this.camera.position.copy(this.camPos);
@@ -1947,7 +2309,17 @@ export class CourtStage3D {
           const px = clamp(sp.x - tw * 0.5, 10, w - tw - 10);
           const py = clamp(sp.y - th - 10, 56, h - th - 14);
           const borderCol =
-            state.aim.quality >= 0.72 ? '#27c96d' : state.aim.quality >= 0.45 ? '#e6b325' : '#e54d42';
+            state.aim.kind === 'cancel'
+              ? '#94a3b8'
+              : state.aim.kind === 'drive'
+                ? '#38bdf8'
+                : state.aim.kind === 'dunk' || state.aim.kind === 'lob'
+                  ? '#ff9f1c'
+                  : state.aim.quality >= 0.72
+                    ? '#27c96d'
+                    : state.aim.quality >= 0.45
+                      ? '#e6b325'
+                      : '#e54d42';
 
           ctx.fillStyle = 'rgba(9, 13, 21, 0.90)';
           ctx.strokeStyle = borderCol;
@@ -2080,6 +2452,10 @@ export class CourtStage3D {
     this.ledRibbonTex?.dispose();
     this.cutDotGeo?.dispose();
     this.cutDotMat?.dispose();
+    for (const tex of this.disposableTextures) {
+      tex.dispose();
+    }
+    this.disposableTextures = [];
     this.envRenderTarget?.dispose();
     this.renderer?.dispose();
     this.renderer = null;

@@ -24,7 +24,6 @@ import {
 } from '../engine/math.ts';
 import {
   createInitialBall,
-  extractStrokeCurve,
   sampleBouncePassTrajectory,
   sampleTrajectory,
   solveBallisticVelocity,
@@ -42,6 +41,13 @@ import { BADGE_DEFS } from '../data/realism.ts';
 import { COACH_PLAYBOOK_OPTIONS } from '../data/v5Data.ts';
 import { applyMatchResult, resolveSpecialEvent } from '../sim/career.ts';
 import { isDerbyMatchup, resolveArenaStyle } from '../sim/v5Systems.ts';
+import {
+  analyzeScreenStroke,
+  computeShotTimingPhase,
+  isCancelZone,
+  isSwipeTargetingHoop,
+  screenBendToCourtCurve,
+} from '../engine/gesture.ts';
 import { getDifficultyModifiers, loadGameSettings, triggerHaptic } from '../sim/settings.ts';
 
 export function renderMatchView(
@@ -199,6 +205,7 @@ export function renderMatchView(
           <span class="meta-pill" id="hud-fouls" title="Faltas personales">Faltas 0/${league.foulLimit}</span>
           <span class="meta-pill gold" id="hud-rewinds" title="Rewinds disponibles">↺ ${match.rewindsLeft}</span>
           <button type="button" id="camera-mode-btn" class="hud-pill-btn" title="Cambiar ángulo de cámara 3D">Cámara: Score! Hero</button>
+          <button type="button" id="call-screen-btn" class="hud-pill-btn" title="Pedir bloqueo Pick & Roll al pívot [Tecla E]">Bloqueo [E]</button>
           <button type="button" id="pump-fake-btn" class="hud-pill-btn" title="Haz saltar al defensor cercano [Tecla F]">Finta [F]</button>
           <button type="button" id="coach-playbook-btn" class="hud-pill-btn accent" title="Tiempo Muerto: elige el sistema ofensivo">Pizarra</button>
           <button type="button" id="rewind-play-btn" class="hud-pill-btn gold" style="display:none;">↺ Repetir Jugada</button>
@@ -252,8 +259,8 @@ export function renderMatchView(
           <div>
             <h2 id="play-title"></h2>
             <p id="play-instruction"></p>
-            <p style="margin-top:0.32rem;font-size:0.72rem;color:rgba(244,239,230,0.68);letter-spacing:0.01em;">
-              🎯 <strong>Arrastra al aro</strong>: Tiro / Tablero (suelta en <span style="color:#4ade80;">VERDE</span>) · ⚡ <strong>Compañero</strong>: Pase / Picado / Curva · 👟 <strong>Suelo o WASD</strong>: Botar / Crossover · 🌀 <strong>Clic der. / [F]</strong>: Finta
+            <p id="play-controls-hint" style="margin-top:0.32rem;font-size:0.72rem;color:rgba(244,239,230,0.72);letter-spacing:0.01em;">
+              🎯 <strong>Desliza al aro</strong>: Tiro rápido o mantén en <span style="color:#4ade80;">VERDE</span> · ⚡ <strong>Compañero</strong>: Pase / Curva / Picado · 👟 <strong>Parqué</strong>: Botar / Eurostep / Step-Back · 🧱 <strong>[E]</strong> Bloqueo · 🌀 <strong>[F]</strong> Finta · ✕ Vuelve atrás para cancelar
             </p>
           </div>
           <span class="bonus-tag" id="play-bonus"></span>
@@ -287,6 +294,7 @@ export function renderMatchView(
   const hudQuarter = root.querySelector('#hud-quarter') as HTMLElement;
   const hudShotClock = root.querySelector('#hud-shotclock') as HTMLElement;
   const cameraModeBtn = root.querySelector('#camera-mode-btn') as HTMLButtonElement;
+  const callScreenBtn = root.querySelector('#call-screen-btn') as HTMLButtonElement;
   const rewindBtn = root.querySelector('#rewind-play-btn') as HTMLButtonElement;
   const pumpFakeBtn = root.querySelector('#pump-fake-btn') as HTMLButtonElement;
   const coachPlaybookBtn = root.querySelector('#coach-playbook-btn') as HTMLButtonElement;
@@ -295,6 +303,7 @@ export function renderMatchView(
   const toggleStatsBtn = root.querySelector('#toggle-stats-btn') as HTMLButtonElement;
   const playTitleEl = root.querySelector('#play-title') as HTMLElement;
   const playInstEl = root.querySelector('#play-instruction') as HTMLElement;
+  const playControlsHint = root.querySelector('#play-controls-hint') as HTMLElement;
   const playBonusEl = root.querySelector('#play-bonus') as HTMLElement;
   const liveBoxGrid = root.querySelector('#live-box-grid') as HTMLElement;
   const starGoalsList = root.querySelector('#star-goals-list') as HTMLElement;
@@ -357,15 +366,21 @@ export function renderMatchView(
   let driveQueue: Vec2[] = [];
   let driveTarget: Vec2 | null = null;
   let ankleBreakerBonus = false;
-  let shotTimingElapsed = 0;
+  let rimHoldElapsed = 0;
+  let maxDragDistPx = 0;
+  let lastAimKind: AimPreview['kind'] | null = null;
+  let lastTargetMateId: string | null = null;
   let lastPointerScreen: Vec2 | null = null;
   let dribbleBounceTimer = 0;
   let defDragStart: Vec2 | null = null;
+  let defDragBaseOffsetX = 0;
   let defManualOffsetX = 0;
   let reboundWindowTimer = 0;
   let reboundWindowDone = false;
   let doubleTeamNotified = false;
   let screenHitCooldown = 0;
+  let screenCalledThisPlay = false;
+  let driveSpacingTriggered = false;
   let squeakCooldown = 0;
   const keysDown = new Set<string>();
   let dunkState: { actorId: string; startPos: Vec2; progress: number; isAlleyOop: boolean; isPutback?: boolean } | null =
@@ -429,6 +444,45 @@ export function renderMatchView(
     loadPlay(match.currentPlayIndex);
     triggerCallout('↺ REWIND', '¡Inténtalo con otro ángulo o curva!', '#e6b325');
   });
+
+  function triggerCallScreen(): void {
+    if (playResolved || screenCalledThisPlay || activePlay.kind === 'defense_stop' || activePlay.kind === 'free_throw') return;
+    const holder = activePlay.actors.find((a) => a.hasBall && a.team === 'offense');
+    if (!holder || ball.mode !== 'held') return;
+    const mates = activePlay.actors.filter((a) => a.team === 'offense' && a.id !== holder.id);
+    if (mates.length === 0) return;
+
+    // Pick closest teammate to come set a physical Pick & Roll screen right beside the nearest defender!
+    mates.sort((a, b) => dist2D(a.pos, holder.pos) - dist2D(b.pos, holder.pos));
+    const screener = mates[0];
+    let nearestDef: CourtActor | null = null;
+    let bestD = 99;
+    for (const def of activePlay.actors) {
+      if (def.team !== 'defense') continue;
+      const d = dist2D(def.pos, holder.pos);
+      if (d < bestD) {
+        bestD = d;
+        nearestDef = def;
+      }
+    }
+
+    screenCalledThisPlay = true;
+    const sideDir = holder.pos.x >= 0 ? -1 : 1;
+    const screenX = clamp((nearestDef ? nearestDef.pos.x : holder.pos.x) + sideDir * 0.95, -5.8, 5.8);
+    const screenY = clamp((nearestDef ? nearestDef.pos.y : holder.pos.y - 1.1) + 0.15, 2.2, 10.4);
+    screener.isScreener = true;
+    screener.targetPos = { x: screenX, y: screenY };
+    screener.secondaryTarget = { x: clamp(sideDir * 0.8, -2.2, 2.2), y: 2.15 }; // Roll to rim after screen!
+    screener.cutDelay = playElapsed + 2.1;
+    screener.pose = 'run';
+    audio.unlock();
+    audio.squeak(0.8);
+    triggerHaptic(16);
+    triggerCallout('🧱 ¡BLOQUEO EN CAMINO!', `${screener.name} sube a bloquearte · Rodea su pantalla`, '#38bdf8');
+    updateHud();
+  }
+
+  callScreenBtn.addEventListener('click', () => triggerCallScreen());
 
   function triggerPumpFake(): void {
     if (playResolved || pumpFakeUsedThisPlay || activePlay.kind === 'defense_stop' || activePlay.kind === 'free_throw') return;
@@ -590,15 +644,21 @@ export function renderMatchView(
     driveQueue = [];
     driveTarget = null;
     ankleBreakerBonus = false;
-    shotTimingElapsed = 0;
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    lastAimKind = null;
+    lastTargetMateId = null;
     lastPointerScreen = null;
     dribbleBounceTimer = 0;
     defDragStart = null;
+    defDragBaseOffsetX = 0;
     defManualOffsetX = 0;
     reboundWindowTimer = 0;
     reboundWindowDone = false;
     doubleTeamNotified = false;
     screenHitCooldown = 0;
+    screenCalledThisPlay = false;
+    driveSpacingTriggered = false;
     dunkState = null;
     pumpFakeUsedThisPlay = false;
     pumpFakeBonusActive = false;
@@ -627,12 +687,26 @@ export function renderMatchView(
     hudQuarter.textContent = activePlay.quarter > 4 ? `OT${activePlay.quarter - 4}` : `Q${activePlay.quarter}`;
     hudShotClock.textContent = `${Math.max(0, Math.ceil(shotClock))}s`;
     const heroHasBall = activePlay.actors.some((a) => a.isHero && a.hasBall) && ball.mode === 'held';
+    const hasOffenseMate = activePlay.actors.some((a) => a.team === 'offense' && !a.hasBall);
+    callScreenBtn.disabled =
+      playResolved || screenCalledThisPlay || !heroHasBall || !hasOffenseMate || activePlay.kind === 'defense_stop' || activePlay.kind === 'free_throw';
+    callScreenBtn.textContent = screenCalledThisPlay ? 'Bloqueo (Activo)' : 'Bloqueo [E]';
     pumpFakeBtn.disabled =
       playResolved || pumpFakeUsedThisPlay || !heroHasBall || activePlay.kind === 'defense_stop' || activePlay.kind === 'free_throw';
     coachPlaybookBtn.disabled = coachTimeoutUsed || playResolved;
     coachPlaybookBtn.textContent = coachTimeoutUsed ? 'Pizarra (Usada)' : 'Pizarra (TM)';
     playTitleEl.textContent = `${activePlay.title} · ${activePlay.subtitle}`;
     playInstEl.textContent = activePlay.instruction;
+    if (activePlay.kind === 'defense_stop') {
+      playControlsHint.innerHTML =
+        '🛡️ <strong>Desliza ↔</strong>: Seguir al atacante · 🖐️ <strong>Desliza ↑ o [Espacio]</strong> en aro <span style="color:#4ade80;">VERDE</span>: Tapón · ⚡ <strong>Lateral rápido</strong>: Robo';
+    } else if (activePlay.kind === 'free_throw') {
+      playControlsHint.innerHTML =
+        '🎯 <strong>Desliza hacia el aro</strong>: Tiro libre rápido o mantén y suelta en <span style="color:#4ade80;">ZONA VERDE</span> · ✕ Vuelve atrás para cancelar';
+    } else {
+      playControlsHint.innerHTML =
+        '🎯 <strong>Desliza al aro</strong>: Tiro rápido o mantén en <span style="color:#4ade80;">VERDE</span> · ⚡ <strong>Compañero</strong>: Pase / Curva / Picado · 👟 <strong>Parqué</strong>: Botar / Eurostep / Step-Back · 🧱 <strong>[E]</strong> Bloqueo · 🌀 <strong>[F]</strong> Finta · ✕ Vuelve atrás para cancelar';
+    }
     playBonusEl.textContent = `Bonus ★: ${activePlay.bonusObjective.description}`;
 
     const b = match.box;
@@ -723,12 +797,6 @@ export function renderMatchView(
     return minD;
   }
 
-  function getShotTimingPhase(): number {
-    // Smooth rhythmic ping-pong sweep (0 -> 1 -> 0) over ~1.44s so releasing in GREEN feels tactile & fair
-    const cyc = (shotTimingElapsed * 1.38) % 2;
-    return cyc <= 1 ? cyc : 2 - cyc;
-  }
-
   function hasDefenderInDirectLane(from: Vec2, to: Vec2): CourtActor | null {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
@@ -756,46 +824,95 @@ export function renderMatchView(
     const holder = activePlay.actors.find((a) => a.id === ball.holderId);
     if (!holder || holder.team !== 'offense') return null;
 
+    const strokeStart = strokeScreenPoints[0] ?? pointerScreen;
+    const strokeStats = analyzeScreenStroke(strokeScreenPoints);
+    maxDragDistPx = Math.max(maxDragDistPx, strokeStats.dragDistPx);
+
+    // 0. Deadzone / Cancel Gesture (pull finger back to starting spot -> zero accidental shots!)
+    if (isCancelZone({ pointer: pointerScreen, strokeStart, maxReachedDistPx: maxDragDistPx })) {
+      lastAimKind = 'cancel';
+      lastTargetMateId = null;
+      rimHoldElapsed = 0;
+      if (maxDragDistPx >= 46) {
+        return {
+          kind: 'cancel',
+          points: [{ x: holder.pos.x, y: holder.pos.y, z: 1.5 }, { x: holder.pos.x, y: holder.pos.y, z: 1.55 }],
+          drawnStroke: [...strokeScreenPoints],
+          quality: 0.45,
+          label: '✕ SUELTA PARA CANCELAR',
+          subLabel: 'SIN TIRO NI PÉRDIDA DE BALÓN',
+        };
+      }
+      return null;
+    }
+
     const rimScreen = toScreen(HOOP_POS);
-    const distToRimPx = Math.hypot(pointerScreen.x - rimScreen.x, pointerScreen.y - rimScreen.y);
+    const holderScreen = toScreen({ x: holder.pos.x, y: holder.pos.y, z: 1.15 });
     const floorTarget = toFloor(pointerScreen);
     const startBall: Vec3 = { x: holder.pos.x, y: holder.pos.y, z: 1.75 };
 
-    // 1. Smart Passing: Quick Chest Pass / Curved Wrap-Around Pass / Hardwood Bounce Pass / Alley-Oop!
+    // Determine hoop-lock cleanly with hysteresis BEFORE falling through to dribble!
+    const wasHoop = lastAimKind === 'shot' || lastAimKind === 'dunk';
+    const targetingHoop = isSwipeTargetingHoop({
+      pointer: pointerScreen,
+      strokeStart,
+      rimScreen,
+      holderScreen,
+      wasTargetingHoop: wasHoop,
+      isFreeThrow: activePlay.kind === 'free_throw',
+      dragDistPx: strokeStats.dragDistPx,
+    });
+
+    // 1. Smart Passing with Magnetic Snap & Hysteresis (Quick / Curved / Bounce / Alley-Oop!)
     if (activePlay.kind !== 'free_throw' && activePlay.passesMade < activePlay.maxPasses) {
       let bestMate: CourtActor | null = null;
-      let bestMatePx = 86;
+      let bestScore = Infinity;
+
       for (const a of activePlay.actors) {
         if (a.team !== 'offense' || a.id === holder.id) continue;
-        const ms = toScreen({ x: a.pos.x, y: a.pos.y, z: 1.15 });
-        const dPx = Math.hypot(pointerScreen.x - ms.x, pointerScreen.y - ms.y);
-        const leadDist = dist2D(floorTarget, a.targetPos);
-        const scorePx = Math.min(dPx, leadDist * 28);
-        if (scorePx < bestMatePx) {
-          bestMatePx = scorePx;
+        const ms = toScreen({ x: a.pos.x, y: a.pos.y, z: 1.1 });
+        const leadPos: Vec2 = { x: lerp(a.pos.x, a.targetPos.x, 0.52), y: lerp(a.pos.y, a.targetPos.y, 0.52) };
+        const leadScreen = toScreen({ x: leadPos.x, y: leadPos.y, z: 1.0 });
+        const dNow = Math.hypot(pointerScreen.x - ms.x, pointerScreen.y - ms.y);
+        const dLead = Math.hypot(pointerScreen.x - leadScreen.x, pointerScreen.y - leadScreen.y);
+        const scorePx = Math.min(dNow, dLead + 8);
+        const isSticky = lastTargetMateId === a.id;
+        const threshold = isSticky ? 104 : 82;
+        if (scorePx < threshold && scorePx < bestScore) {
+          // If player is clearly aiming directly at the rim AND teammate isn't cutting for an Alley-Oop, let shot win!
+          const mateNearHoop = dist2D(leadPos, { x: HOOP_POS.x, y: HOOP_POS.y }) < 3.85;
+          const distToRim = Math.hypot(pointerScreen.x - rimScreen.x, pointerScreen.y - rimScreen.y);
+          if (targetingHoop && distToRim < scorePx - 14 && !mateNearHoop) continue;
+          bestScore = scorePx;
           bestMate = a;
         }
       }
 
       if (bestMate) {
+        lastTargetMateId = bestMate.id;
+        rimHoldElapsed = 0;
+
         const leadTarget: Vec2 = {
-          x: lerp(bestMate.pos.x, bestMate.targetPos.x, 0.5),
-          y: lerp(bestMate.pos.y, bestMate.targetPos.y, 0.5),
+          x: lerp(bestMate.pos.x, bestMate.targetPos.x, 0.52),
+          y: lerp(bestMate.pos.y, bestMate.targetPos.y, 0.52),
         };
         const isAlleyOop =
-          dist2D(leadTarget, { x: HOOP_POS.x, y: HOOP_POS.y }) < 3.65 &&
-          dist2D(holder.pos, { x: HOOP_POS.x, y: HOOP_POS.y }) > 2.6;
+          dist2D(leadTarget, { x: HOOP_POS.x, y: HOOP_POS.y }) < 3.85 &&
+          dist2D(holder.pos, { x: HOOP_POS.x, y: HOOP_POS.y }) > 2.4;
+
+        // Curve is computed cleanly from the user's OWN screen stroke (independent of start anchor!)
         const curveOffset = isAlleyOop
           ? { x: 0, y: 0 }
-          : extractStrokeCurve(strokeFloorPoints, holder.pos, leadTarget);
-        const isCurved = Math.hypot(curveOffset.x, curveOffset.y) > 0.24;
+          : screenBendToCourtCurve(strokeStats.bendRatio, holder.pos, leadTarget, 1.95);
+        const isCurved = !isAlleyOop && strokeStats.isCurved && Math.hypot(curveOffset.x, curveOffset.y) > 0.25;
         const laneBlocker = hasDefenderInDirectLane(holder.pos, leadTarget);
-        const mateScreen = toScreen({ x: bestMate.pos.x, y: bestMate.pos.y, z: 0.4 });
-        const aimedLowForBounce = pointerScreen.y > mateScreen.y + 12;
+        const mateFootScreen = toScreen({ x: bestMate.pos.x, y: bestMate.pos.y, z: 0.28 });
+        const aimedLowForBounce = pointerScreen.y > mateFootScreen.y + 8;
         const isBouncePass = !isAlleyOop && !isCurved && (Boolean(laneBlocker) || aimedLowForBounce);
         const mateName = bestMate.name.split(' ')[0].toUpperCase();
 
         if (isBouncePass) {
+          lastAimKind = 'bounce_pass';
           const bp = solveBouncePassVelocity(
             { x: holder.pos.x, y: holder.pos.y, z: 1.25 },
             { x: leadTarget.x, y: leadTarget.y, z: 1.15 },
@@ -806,32 +923,33 @@ export function renderMatchView(
             drawnStroke: [...strokeScreenPoints],
             targetPos: leadTarget,
             targetActorId: bestMate.id,
-            quality: 0.92,
+            quality: 0.94,
             label: `PASE PICADO A ${mateName} #${bestMate.number}`,
-            subLabel: 'POR DEBAJO DE LA DEFENSA · SEGURIDAD ALTA',
+            subLabel: 'ESQUIVA MANOS DEFENSIVAS · MUY SEGURO',
           };
         }
 
+        lastAimKind = isAlleyOop ? 'lob' : 'pass';
         const target3: Vec3 = isAlleyOop
           ? { x: lerp(leadTarget.x, HOOP_POS.x, 0.52), y: lerp(leadTarget.y, HOOP_POS.y, 0.52), z: 2.95 }
           : { x: leadTarget.x, y: leadTarget.y, z: 1.35 };
         const { vel, curveAccel, flightTime } = solveBallisticVelocity(
           startBall,
           target3,
-          isAlleyOop ? 1.55 : 0.46,
+          isAlleyOop ? 1.55 : 0.44,
           curveOffset,
         );
 
         const label = isAlleyOop
           ? `¡ALLEY-OOP A ${mateName} #${bestMate.number}!`
           : isCurved
-            ? `PASE CON EFECTO A ${mateName} #${bestMate.number}`
+            ? `PASE CON CURVA A ${mateName} #${bestMate.number}`
             : `PASE RÁPIDO A ${mateName} #${bestMate.number}`;
         const subLabel = isAlleyOop
           ? 'GLOBO AL ARO · MATE EN EL AIRE'
           : isCurved
-            ? 'RODEA AL DEFENSOR CON EFECTO'
-            : 'LÍNEA DE PASE LIMPIA';
+            ? 'RODEA AL DEFENSOR AL ESTILO SCORE! HERO'
+            : 'LÍNEA LIMPIA · RECEPCIÓN INMEDIATA';
 
         return {
           kind: isAlleyOop ? 'lob' : 'pass',
@@ -840,30 +958,38 @@ export function renderMatchView(
           curveOffset,
           targetPos: leadTarget,
           targetActorId: bestMate.id,
-          quality: isCurved || isAlleyOop ? 0.96 : 0.90,
+          quality: isCurved || isAlleyOop ? 0.96 : 0.92,
           label,
           subLabel,
         };
       }
     }
 
-    // 2. Skill-Based Shot / Bank Shot / High Arc / Fadeaway / Poster Dunk
-    const aimingAtRim =
-      activePlay.kind === 'free_throw' ||
-      distToRimPx < 128 ||
-      (floorTarget.y < 3.6 && Math.abs(floorTarget.x) < 2.8);
+    lastTargetMateId = null;
 
-    if (aimingAtRim) {
+    // 2. Skill-Based Shot / Floater (Bomba) / Bank Shot / High Arc / Fadeaway / Poster Dunk
+    if (targetingHoop) {
       const holderDistToHoop = dist2D(holder.pos, { x: HOOP_POS.x, y: HOOP_POS.y });
       const nearestDef = getNearestDefenderDist(holder.pos);
-      const dunkRange = holder.isHero && hasBadge('aerial_finisher') ? 4.8 : 4.25;
+      const isHighPointer = activePlay.kind !== 'free_throw' && pointerScreen.y < rimScreen.y - 38;
+      const isFloater =
+        activePlay.kind !== 'free_throw' &&
+        holderDistToHoop >= 2.2 &&
+        holderDistToHoop <= 4.9 &&
+        isHighPointer &&
+        nearestDef < 2.2;
+
+      const dunkRange = holder.isHero && hasBadge('aerial_finisher') ? 4.85 : 4.35;
       const canDunk =
         activePlay.kind !== 'free_throw' &&
+        !isFloater &&
         holderDistToHoop < dunkRange &&
-        (nearestDef > 0.95 || ankleBreakerBonus || pumpFakeBonusActive) &&
+        (nearestDef > 0.92 || ankleBreakerBonus || pumpFakeBonusActive) &&
         (holder.isHero ? career.player.skills.athleticism >= 52 : true);
 
       if (canDunk) {
+        lastAimKind = 'dunk';
+        rimHoldElapsed = 0;
         const solved = solveBallisticVelocity(
           { x: holder.pos.x, y: holder.pos.y, z: 1.5 },
           { x: HOOP_POS.x, y: HOOP_POS.y, z: HOOP_POS.z + 0.1 },
@@ -880,60 +1006,68 @@ export function renderMatchView(
         };
       }
 
-      const normErrX = clamp((pointerScreen.x - rimScreen.x) / 105, -1, 1);
-      const normErrY = clamp((pointerScreen.y - rimScreen.y) / 105, -1, 1);
-      const aimPrecision = clamp(1 - Math.hypot(normErrX, normErrY) * 0.62, 0.34, 1);
+      lastAimKind = 'shot';
+      const normErrX = clamp((pointerScreen.x - rimScreen.x) / 135, -1, 1);
+      const normErrY = clamp((pointerScreen.y - rimScreen.y) / 145, -1, 1);
+      const aimPrecision = clamp(1 - Math.hypot(normErrX * 0.72, normErrY * 0.42) * 0.52, 0.52, 1);
       const is3 = activePlay.kind !== 'free_throw' && isThreePointer(holder.pos);
-      const isHighArc = activePlay.kind !== 'free_throw' && pointerScreen.y < rimScreen.y - 44;
+      const isHighArc = !isFloater && activePlay.kind !== 'free_throw' && pointerScreen.y < rimScreen.y - 46;
       const isBankShot =
         activePlay.kind !== 'free_throw' &&
         !is3 &&
-        pointerScreen.y < rimScreen.y - 20 &&
-        pointerScreen.y >= rimScreen.y - 44 &&
-        Math.abs(holder.pos.x) > 1.25;
+        !isFloater &&
+        pointerScreen.y <= rimScreen.y - 14 &&
+        pointerScreen.y >= rimScreen.y - 46 &&
+        Math.abs(holder.pos.x) > 1.15;
 
-      const bonusBoost = (pumpFakeBonusActive ? 0.18 : 0) + (ankleBreakerBonus ? 0.18 : 0);
+      const bonusBoost = (pumpFakeBonusActive ? 0.18 : 0) + (ankleBreakerBonus ? 0.18 : 0) + (isFloater ? 0.12 : 0);
       const contestPenalty =
         pumpFakeBonusActive || ankleBreakerBonus
-          ? 0.02
+          ? 0.01
           : nearestDef < 1.35
-            ? isHighArc
-              ? 0.16
-              : 0.26
+            ? isFloater
+              ? 0.07
+              : isHighArc
+                ? 0.14
+                : 0.24
             : nearestDef < 2.1
-              ? 0.10
+              ? isFloater
+                ? 0.03
+                : 0.09
               : 0;
 
-      // Dynamic NBA 2K Green Sweet-Spot Window based on shooting skill + openness!
+      // Dual-Mode Shooting: Quick Score! Hero Swipe (<0.30s) OR NBA 2K Hold-to-Green Meter!
       const shooterSkill = holder.isHero
         ? is3
           ? career.player.skills.threePoint
           : career.player.skills.finishing
         : holder.skillRating;
       const sweetWidth = clamp(
-        (0.18 + (shooterSkill - 60) * 0.0028 + bonusBoost * 0.45 - contestPenalty * 0.32) * diffMod.sweetWindowScale,
-        0.09,
-        0.42,
+        (0.22 + (shooterSkill - 60) * 0.003 + bonusBoost * 0.45 - contestPenalty * 0.30) * diffMod.sweetWindowScale,
+        0.12,
+        0.46,
       );
       const sweetCenter = 0.72;
-      const timingSweetStart = clamp(sweetCenter - sweetWidth * 0.5, 0.42, 0.78);
-      const timingSweetEnd = clamp(sweetCenter + sweetWidth * 0.5, 0.62, 0.96);
-      const timingPhase = getShotTimingPhase();
-      const inGreen = timingPhase >= timingSweetStart && timingPhase <= timingSweetEnd;
+      const timingSweetStart = clamp(sweetCenter - sweetWidth * 0.5, 0.42, 0.76);
+      const timingSweetEnd = clamp(sweetCenter + sweetWidth * 0.5, 0.64, 0.96);
+      const timing = computeShotTimingPhase(rimHoldElapsed);
+      const showMeterNow = gameSettings.showShotMeter && timing.holdMeterActive;
+      const inGreen = showMeterNow && timing.phase >= timingSweetStart && timing.phase <= timingSweetEnd;
 
-      const quality = clamp(aimPrecision - contestPenalty + bonusBoost + (inGreen ? 0.18 : 0), 0.24, 0.99);
-      const shotChancePct = Math.round(clamp(44 + quality * 52, 26, 98));
+      const quality = clamp(aimPrecision - contestPenalty + bonusBoost + (inGreen ? 0.20 : 0.04), 0.30, 0.99);
+      const shotChancePct = Math.round(clamp(48 + quality * 49, 30, 99));
 
       const previewTarget: Vec3 = {
-        x: HOOP_POS.x + normErrX * 0.28,
-        y: HOOP_POS.y + normErrY * 0.24,
+        x: HOOP_POS.x + normErrX * 0.22,
+        y: HOOP_POS.y + clamp(normErrY, -0.5, 0.5) * 0.18,
         z: HOOP_POS.z,
       };
-      const baseArc = is3 ? 2.15 : activePlay.kind === 'free_throw' ? 1.55 : 1.78;
-      const arcBoost = isHighArc ? baseArc + 0.68 : baseArc;
-      const shotCurve = extractStrokeCurve(strokeFloorPoints, holder.pos, { x: previewTarget.x, y: previewTarget.y });
-      const isFadeaway = Math.hypot(shotCurve.x, shotCurve.y) > 0.32;
-      const dampCurve = { x: shotCurve.x * 0.36, y: shotCurve.y * 0.22 };
+      const baseArc = isFloater ? 2.55 : is3 ? 2.18 : activePlay.kind === 'free_throw' ? 1.55 : 1.78;
+      const arcBoost = isHighArc ? baseArc + 0.65 : baseArc;
+
+      const rawShotCurve = screenBendToCourtCurve(strokeStats.bendRatio, holder.pos, { x: previewTarget.x, y: previewTarget.y }, 1.15);
+      const isFadeaway = activePlay.kind !== 'free_throw' && !isFloater && !isBankShot && strokeStats.isCurved && Math.abs(strokeStats.bendRatio) > 0.34;
+      const dampCurve = isFadeaway ? { x: rawShotCurve.x * 0.42, y: rawShotCurve.y * 0.25 } : { x: 0, y: 0 };
 
       const solved = isBankShot
         ? solveBankShotVelocity(startBall, previewTarget, 1.62)
@@ -944,34 +1078,39 @@ export function renderMatchView(
           ? inGreen
             ? 'TIRO LIBRE · ¡ZONA VERDE!'
             : 'TIRO LIBRE'
-          : isBankShot
-            ? 'TIRO A TABLERO (2 PTS)'
-            : is3
-              ? isFadeaway
-                ? 'TRIPLE FADEAWAY (3 PTS)'
-                : isHighArc
-                  ? 'TRIPLE EN PARÁBOLA ALTA'
-                  : 'TRIPLE (3 PTS)'
-              : isFadeaway
-                ? 'FADEAWAY DE MEDIA DISTANCIA'
-                : isHighArc
-                  ? 'TIRO BOMBEADO (SOBRE DEFENSA)'
-                  : 'TIRO EN SUSPENSIÓN';
+          : isFloater
+            ? 'BOMBA · FLOATER (2 PTS)'
+            : isBankShot
+              ? 'TIRO A TABLERO (2 PTS)'
+              : is3
+                ? isFadeaway
+                  ? 'TRIPLE FADEAWAY (3 PTS)'
+                  : isHighArc
+                    ? 'TRIPLE PARÁBOLA ALTA'
+                    : 'TRIPLE (3 PTS)'
+                : isFadeaway
+                  ? 'FADEAWAY MEDIA DISTANCIA'
+                  : isHighArc
+                    ? 'TIRO BOMBEADO'
+                    : 'TIRO EN SUSPENSIÓN';
 
       const defStatus = ankleBreakerBonus
         ? '¡ROMPETOBILLOS · LIBRE!'
         : pumpFakeBonusActive
           ? '¡FINTA · SIN DEFENSA!'
-          : nearestDef < 1.45
-            ? 'PUNTEADO'
-            : nearestDef < 2.2
-              ? 'SEMI-ABIERTO'
-              : 'LIBRE';
+          : isFloater
+            ? 'POR ENCIMA DEL PÍVOT'
+            : nearestDef < 1.45
+              ? 'PUNTEADO'
+              : nearestDef < 2.2
+                ? 'SEMI-ABIERTO'
+                : 'LIBRE';
 
-      const subLabel =
-        gameSettings.showShotMeter && inGreen
-          ? `${shotChancePct}% ACIERTO · ${defStatus} · ¡SUELTA YA!`
-          : `${shotChancePct}% ACIERTO · ${defStatus}`;
+      const subLabel = showMeterNow
+        ? inGreen
+          ? `${shotChancePct}% · ¡SUELTA EN VERDE!`
+          : `${shotChancePct}% · ${defStatus} · ESPERA AL VERDE`
+        : `${shotChancePct}% · ${defStatus} · SUELTA O MANTÉN PARA VERDE`;
 
       return {
         kind: 'shot',
@@ -982,44 +1121,69 @@ export function renderMatchView(
         isBankShot,
         isFadeaway,
         isHighArc,
+        isFloater,
         shotChancePct,
-        timingPhase: gameSettings.showShotMeter ? timingPhase : undefined,
-        timingSweetStart: gameSettings.showShotMeter ? timingSweetStart : undefined,
-        timingSweetEnd: gameSettings.showShotMeter ? timingSweetEnd : undefined,
+        timingPhase: showMeterNow ? timing.phase : undefined,
+        timingSweetStart: showMeterNow ? timingSweetStart : undefined,
+        timingSweetEnd: showMeterNow ? timingSweetEnd : undefined,
         quality,
         label: shotLabel,
         subLabel,
       };
     }
 
-    // 3. Freeform Multi-Point Dribble Path / Crossover / Step-Back (up to 4 moves per play!)
-    if (activePlay.kind !== 'free_throw' && dribblesUsed < 4 && dist2D(holder.pos, floorTarget) > 0.9) {
+    // 3. Agile Freeform Dribble / Eurostep Drive / Crossover / Step-Back (up to 5 moves per play!)
+    rimHoldElapsed = 0;
+    if (activePlay.kind !== 'free_throw' && dribblesUsed < 5) {
       const clampFloor = (p: Vec2): Vec2 => ({
-        x: clamp(p.x, -COURT_HALF_WIDTH + 0.75, COURT_HALF_WIDTH - 0.75),
-        y: clamp(p.y, 1.5, COURT_LENGTH - 1.2),
+        x: clamp(p.x, -COURT_HALF_WIDTH + 0.72, COURT_HALF_WIDTH - 0.72),
+        y: clamp(p.y, 1.45, COURT_LENGTH - 1.15),
       });
-      const clampedDest = clampFloor(floorTarget);
 
-      // Build smooth multi-waypoint path from the player's actual drawn curve!
+      // Support both direct-to-spot AND relative-direction swipes anywhere on screen!
+      const rawDestDist = dist2D(holder.pos, floorTarget);
+      let clampedDest = clampFloor(floorTarget);
+      if (rawDestDist < 0.85 && strokeStats.dragDistPx >= 28) {
+        // User swiped near/below the player: project a crisp 2.6m move along their swipe vector!
+        const scale = clamp(strokeStats.dragDistPx / 52, 1.4, 3.8);
+        clampedDest = clampFloor({
+          x: holder.pos.x + strokeStats.dirX * scale,
+          y: holder.pos.y + strokeStats.dirY * scale,
+        });
+      }
+      if (dist2D(holder.pos, clampedDest) < 0.7) {
+        return null;
+      }
+
+      // Build clean multi-waypoint path from the player's actual drawn curve (only if stroke started near player)
       const pathWaypoints: Vec2[] = [];
-      if (strokeFloorPoints.length >= 4) {
+      const startedNearHolder = strokeFloorPoints.length > 0 && dist2D(strokeFloorPoints[0], holder.pos) < 3.4;
+      if (startedNearHolder && strokeFloorPoints.length >= 4) {
         const stride = Math.max(1, Math.floor(strokeFloorPoints.length / 5));
         for (let i = stride; i < strokeFloorPoints.length - 1; i += stride) {
           const wp = clampFloor(strokeFloorPoints[i]);
-          if (pathWaypoints.length === 0 || dist2D(pathWaypoints[pathWaypoints.length - 1], wp) > 0.55) {
+          if (pathWaypoints.length === 0 || dist2D(pathWaypoints[pathWaypoints.length - 1], wp) > 0.52) {
             pathWaypoints.push(wp);
           }
         }
+      } else if (strokeStats.isCurved) {
+        // Synthesize a crisp curved midpoint matching the user's screen bend!
+        const midBase: Vec2 = { x: lerp(holder.pos.x, clampedDest.x, 0.5), y: lerp(holder.pos.y, clampedDest.y, 0.5) };
+        const bendVec = screenBendToCourtCurve(strokeStats.bendRatio, holder.pos, clampedDest, 1.35);
+        pathWaypoints.push(clampFloor({ x: midBase.x + bendVec.x, y: midBase.y + bendVec.y }));
       }
       pathWaypoints.push(clampedDest);
 
-      const curveVec = extractStrokeCurve(strokeFloorPoints, holder.pos, clampedDest);
-      const hasCrossoverCurve = Math.hypot(curveVec.x, curveVec.y) > 0.35;
       const distBefore = dist2D(holder.pos, { x: HOOP_POS.x, y: HOOP_POS.y });
       const distAfter = dist2D(clampedDest, { x: HOOP_POS.x, y: HOOP_POS.y });
-      const isStepBack = distAfter > distBefore + 0.85 && distAfter > 5.5;
+      const isStepBack = distAfter > distBefore + 0.72 && distAfter > 4.8;
+      const isDrivingIn = distAfter < distBefore - 0.9 && distAfter < 5.2;
+      const isEurostep = isDrivingIn && (strokeStats.isCurved || strokeStats.hasZigZag);
       const nearestDef = getNearestDefenderDist(holder.pos);
-      const canBreakAnkles = (hasCrossoverCurve || isStepBack) && nearestDef < 2.65;
+      const lateralShift = Math.abs(clampedDest.x - holder.pos.x);
+      const canBreakAnkles =
+        (strokeStats.isCurved || strokeStats.hasZigZag || isStepBack || isEurostep || lateralShift > 1.65) &&
+        nearestDef < 2.85;
 
       const pts: Vec3[] = [{ x: holder.pos.x, y: holder.pos.y, z: 0.14 }];
       let prevPt = holder.pos;
@@ -1034,18 +1198,23 @@ export function renderMatchView(
         prevPt = wp;
       }
 
+      lastAimKind = 'drive';
       const label = isStepBack
         ? 'STEP-BACK · CREAR ESPACIO'
-        : canBreakAnkles
-          ? 'CROSSOVER · ¡ROMPETOBILLOS!'
-          : distAfter < 3.6
-            ? 'PENETRACIÓN AL ARO'
-            : 'BOTAR / CAMBIO DE RITMO';
+        : isEurostep
+          ? 'EUROSTEP · ESQUIVAR AL ARO'
+          : canBreakAnkles
+            ? 'CROSSOVER · ¡ROMPETOBILLOS!'
+            : distAfter < 3.8
+              ? 'PENETRACIÓN EXPLOSIVA'
+              : 'BOTAR / CAMBIO DE RITMO';
       const subLabel = canBreakAnkles
         ? 'DESEQUILIBRA AL DEFENSOR (+18% TIRO)'
         : isStepBack
           ? 'SEPARACIÓN PARA TRIPLE LIBRE'
-          : `BOTE ${dribblesUsed + 1}/4 · SIGUE TU TRAZO`;
+          : isEurostep
+            ? 'CAMBIO DE DIRECCIÓN HACIA LA ZONA'
+            : `BOTE ${dribblesUsed + 1}/5 · ENCADENA CON TIRO O PASE`;
 
       return {
         kind: 'drive',
@@ -1053,8 +1222,9 @@ export function renderMatchView(
         drawnStroke: [...strokeScreenPoints],
         drivePath: pathWaypoints,
         isStepBack,
+        isEurostep,
         targetPos: clampedDest,
-        quality: canBreakAnkles || isStepBack ? 0.94 : 0.84,
+        quality: canBreakAnkles || isStepBack || isEurostep ? 0.95 : 0.86,
         label,
         subLabel,
       };
@@ -1064,6 +1234,7 @@ export function renderMatchView(
   }
 
   function executeAim(selected: AimPreview, pointerScreen: Vec2): void {
+    if (selected.kind === 'cancel') return;
     const holder = activePlay.actors.find((a) => a.id === ball.holderId);
     if (!holder) return;
 
@@ -1078,7 +1249,7 @@ export function renderMatchView(
       audio.squeak();
       audio.bounce(0.8);
 
-      // Check for authentic Crossover / Step-Back Ankle-Breaker against nearby defender!
+      // Check for authentic Crossover / Eurostep / Step-Back Ankle-Breaker against nearby defender!
       let closestDef: CourtActor | null = null;
       let bestD = 99;
       for (const a of activePlay.actors) {
@@ -1090,18 +1261,23 @@ export function renderMatchView(
         }
       }
       const ballHandleSkill = holder.isHero ? career.player.skills.handling : holder.skillRating;
-      const moveShakeChance = clamp(0.42 + (ballHandleSkill - 55) * 0.011, 0.38, 0.92);
-      if (closestDef && bestD < 2.65 && (selected.isStepBack || selected.quality >= 0.9) && Math.random() < moveShakeChance) {
+      const moveShakeChance = clamp(0.48 + (ballHandleSkill - 55) * 0.011, 0.42, 0.94);
+      if (
+        closestDef &&
+        bestD < 2.85 &&
+        (selected.isStepBack || selected.isEurostep || selected.quality >= 0.92) &&
+        Math.random() < moveShakeChance
+      ) {
         closestDef.pose = 'screen';
-        closestDef.poseTimer = 0.92;
+        closestDef.poseTimer = 0.98;
         const pushDir = selected.targetPos.x >= holder.pos.x ? -1 : 1;
-        closestDef.pos.x = clamp(closestDef.pos.x + pushDir * 0.65, -COURT_HALF_WIDTH + 0.6, COURT_HALF_WIDTH - 0.6);
+        closestDef.pos.x = clamp(closestDef.pos.x + pushDir * 0.72, -COURT_HALF_WIDTH + 0.6, COURT_HALF_WIDTH - 0.6);
         ankleBreakerBonus = true;
         stage.triggerJuice('crossover', { x: holder.pos.x, y: holder.pos.y, z: 0.1 });
         audio.crowdOoooh();
         triggerHaptic(24);
         triggerCallout(
-          selected.isStepBack ? '¡STEP-BACK LETAL!' : '¡ROMPETOBILLOS!',
+          selected.isStepBack ? '¡STEP-BACK LETAL!' : selected.isEurostep ? '¡EUROSTEP MÁGICO!' : '¡ROMPETOBILLOS!',
           'El defensor pierde el equilibrio · +18% precisión en tu tiro',
           '#27c96d',
         );
@@ -1149,7 +1325,7 @@ export function renderMatchView(
 
         // Bounce passes slip cleanly under high arms (55% smaller intercept radius!)
         const passSkill = holder.isHero ? career.player.skills.passing : holder.skillRating;
-        const interceptRadius = clamp(0.30 - (passSkill - 60) * 0.002 + (league.difficultyScale - 0.9) * 0.06, 0.16, 0.34);
+        const interceptRadius = clamp(0.28 - (passSkill - 60) * 0.002 + (league.difficultyScale - 0.9) * 0.06, 0.15, 0.32);
         const sampledPts = sampleBouncePassTrajectory(bpStart, bp.vel, bp.flightTime, 18);
         for (const def of activePlay.actors) {
           if (def.team !== 'defense' || (def.pose === 'screen' && def.poseTimer > 0)) continue;
@@ -1201,7 +1377,7 @@ export function renderMatchView(
       const { vel, curveAccel, flightTime } = solveBallisticVelocity(
         startBall,
         target3,
-        isLob ? 1.55 : 0.45,
+        isLob ? 1.55 : 0.44,
         curveOffset,
       );
       holder.hasBall = false;
@@ -1221,9 +1397,9 @@ export function renderMatchView(
         const passSkill = holder.isHero ? career.player.skills.passing : holder.skillRating;
         const badgeBonus = holder.isHero && hasBadge('floor_general') ? 0.08 : 0;
         const interceptRadius = clamp(
-          0.60 - (passSkill - 60) * 0.0042 - badgeBonus + (league.difficultyScale - 0.9) * 0.12,
-          0.30,
-          0.64,
+          0.56 - (passSkill - 60) * 0.0042 - badgeBonus + (league.difficultyScale - 0.9) * 0.12,
+          0.28,
+          0.60,
         );
         const sampledPts = sampleTrajectory(startBall, vel, flightTime, 20, curveAccel);
         for (const def of activePlay.actors) {
@@ -1299,8 +1475,8 @@ export function renderMatchView(
       driveTarget = null;
 
       const rimScreen = toScreen(HOOP_POS);
-      const normErrX = clamp((pointerScreen.x - rimScreen.x) / 105, -1, 1);
-      const normErrY = clamp((pointerScreen.y - rimScreen.y) / 105, -1, 1);
+      const normErrX = clamp((pointerScreen.x - rimScreen.x) / 135, -1, 1);
+      const normErrY = clamp((pointerScreen.y - rimScreen.y) / 145, -1, 1);
       const nearestDef = getNearestDefenderDist(holder.pos);
       lastShotContest = nearestDef;
 
@@ -1310,65 +1486,73 @@ export function renderMatchView(
           : career.player.skills.finishing
         : holder.skillRating;
 
+      const usedHoldMeter = typeof selected.timingPhase === 'number';
       const inGreenRelease =
-        typeof selected.timingPhase === 'number' &&
+        usedHoldMeter &&
         typeof selected.timingSweetStart === 'number' &&
         typeof selected.timingSweetEnd === 'number' &&
-        selected.timingPhase >= selected.timingSweetStart &&
-        selected.timingPhase <= selected.timingSweetEnd;
+        selected.timingPhase! >= selected.timingSweetStart &&
+        selected.timingPhase! <= selected.timingSweetEnd;
 
       const timingCenter =
         typeof selected.timingSweetStart === 'number' && typeof selected.timingSweetEnd === 'number'
           ? (selected.timingSweetStart + selected.timingSweetEnd) * 0.5
           : 0.72;
-      const timingError =
-        typeof selected.timingPhase === 'number' ? Math.abs(selected.timingPhase - timingCenter) : 0.12;
+      const timingError = usedHoldMeter ? Math.abs(selected.timingPhase! - timingCenter) : 0;
 
       const badgePrecision =
         holder.isHero && lastShotWasThree && hasBadge('sniper_675')
-          ? 0.90
+          ? 0.88
           : holder.isHero && activePlay.isClutch && hasBadge('clutch_gene')
-            ? 0.86
+            ? 0.84
             : 1.0;
-      const attitudePrecision = career.attitude === 'all_out' ? 0.86 : career.attitude === 'conservative' ? 1.08 : 1.0;
-      const moraleFactor = career.player.morale >= 80 ? 0.92 : career.player.morale < 40 ? 1.12 : 1.0;
-      const fatigueFactor = career.player.energy < 35 ? 0.12 : 0;
+      const attitudePrecision = career.attitude === 'all_out' ? 0.86 : career.attitude === 'conservative' ? 1.06 : 1.0;
+      const moraleFactor = career.player.morale >= 80 ? 0.92 : career.player.morale < 40 ? 1.10 : 1.0;
+      const fatigueFactor = career.player.energy < 35 ? 0.10 : 0;
       const contestNoise =
         pumpFakeBonusActive || ankleBreakerBonus
-          ? 0.01
+          ? 0.008
           : nearestDef < 1.35
-            ? selected.isHighArc
-              ? 0.14
-              : 0.22
+            ? selected.isFloater
+              ? 0.055
+              : selected.isHighArc
+                ? 0.12
+                : 0.21
             : nearestDef < 2.0
-              ? 0.09
-              : 0.015;
-      const chemBoost = !holder.isHero && lastPasserWasHero ? clamp(1.12 - career.player.relationships.teammates * 0.0024, 0.84, 1.12) : 1.0;
+              ? selected.isFloater
+                ? 0.025
+                : 0.08
+              : 0.012;
+      const chemBoost = !holder.isHero && lastPasserWasHero ? clamp(1.10 - career.player.relationships.teammates * 0.0024, 0.82, 1.10) : 1.0;
       const skillVariance = clamp(
         (96 - shooterSkill) *
-          0.0040 *
+          0.0036 *
           league.difficultyScale *
           diffMod.spreadScale *
           attitudePrecision *
           moraleFactor *
           badgePrecision *
           chemBoost,
-        0.018,
-        0.28,
+        0.016,
+        0.25,
       );
+
+      // Quick Score! Hero Swipe rewards clean aim without punishing for not holding the meter!
       const timingSpread = inGreenRelease
-        ? 0.24
-        : clamp((0.75 + timingError * 1.45) * diffMod.greenOrMissPenalty, 0.72, 1.95);
+        ? 0.20
+        : usedHoldMeter
+          ? clamp((0.74 + timingError * 1.35) * diffMod.greenOrMissPenalty, 0.68, 1.85)
+          : clamp(0.66 * diffMod.spreadScale, 0.55, 0.95);
       const totalSpread = (skillVariance + contestNoise + fatigueFactor) * timingSpread;
 
       const jitterX = (Math.random() * 2 - 1) * totalSpread;
-      const jitterY = (Math.random() * 2 - 1) * totalSpread * 0.82;
-      const aimWeight = inGreenRelease ? 0.08 : 0.20;
+      const jitterY = (Math.random() * 2 - 1) * totalSpread * 0.78;
+      const aimWeight = inGreenRelease ? 0.06 : 0.14;
       const targetX = HOOP_POS.x + normErrX * aimWeight + jitterX;
-      const targetY = HOOP_POS.y + normErrY * (aimWeight * 0.8) + jitterY;
+      const targetY = HOOP_POS.y + clamp(normErrY, -0.5, 0.5) * (aimWeight * 0.75) + jitterY;
 
-      const baseArc = lastShotWasThree ? 2.15 : lastShotWasFreeThrow ? 1.55 : 1.78;
-      const arcBoost = selected.isHighArc ? baseArc + 0.68 : baseArc;
+      const baseArc = selected.isFloater ? 2.55 : lastShotWasThree ? 2.18 : lastShotWasFreeThrow ? 1.55 : 1.78;
+      const arcBoost = selected.isHighArc ? baseArc + 0.65 : baseArc;
 
       const solved = selected.isBankShot
         ? solveBankShotVelocity(startBall, { x: targetX, y: targetY, z: HOOP_POS.z }, 1.62)
@@ -1391,6 +1575,9 @@ export function renderMatchView(
         triggerHaptic(18);
         stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'green');
         triggerCallout('¡RELEASE VERDE!', 'Timing perfecto · Máxima precisión', '#27c96d');
+      } else if (selected.isFloater) {
+        stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'normal');
+        triggerCallout('¡BOMBA · FLOATER!', 'Parábola alta sobre la defensa interior', '#38bdf8');
       } else {
         stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'normal');
       }
@@ -1508,15 +1695,33 @@ export function renderMatchView(
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  const cancelActiveDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    dragPointerId = null;
+    lastPointerScreen = null;
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    lastAimKind = null;
+    lastTargetMateId = null;
+    aim = null;
+    strokeScreenPoints = [];
+    strokeFloorPoints = [];
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
+    if (dragging) {
+      cancelActiveDrag();
+      return;
+    }
     if (!playResolved) {
       triggerPumpFake();
     }
   };
 
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button === 2) return; // handled by contextmenu Pump Fake
+    if (e.button === 2) return; // handled by contextmenu (cancel drag or Pump Fake)
     audio.unlock();
     audio.startArenaAmbience(crowdExcitement);
     if (playResolved) return;
@@ -1527,6 +1732,7 @@ export function renderMatchView(
     const pt = getCanvasCoords(e);
     if (activePlay.kind === 'defense_stop') {
       defDragStart = pt;
+      defDragBaseOffsetX = defManualOffsetX;
       dragPointerId = e.pointerId;
       canvas.setPointerCapture(e.pointerId);
       return;
@@ -1534,7 +1740,10 @@ export function renderMatchView(
     if (ball.mode !== 'held' || dunkState) return;
     dragging = true;
     dragPointerId = e.pointerId;
-    shotTimingElapsed = 0;
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    lastAimKind = null;
+    lastTargetMateId = null;
     lastPointerScreen = pt;
     canvas.setPointerCapture(e.pointerId);
     strokeScreenPoints = [pt];
@@ -1547,10 +1756,10 @@ export function renderMatchView(
       const pt = getCanvasCoords(e);
       const dx = pt.x - defDragStart.x;
       const dy = pt.y - defDragStart.y;
-      // Slide defender smoothly left/right!
-      defManualOffsetX = clamp(dx * 0.018, -2.4, 2.4);
-      // Swipe UP sharply = instant BLOCK; swipe sideways fast when in sweet spot = STEAL
-      if (dy < -42 && !defenseTriggered) {
+      // Smooth 1:1 lateral defensive slide without snapping back!
+      defManualOffsetX = clamp(defDragBaseOffsetX + dx * 0.022, -2.8, 2.8);
+      // Swipe UP sharply = instant BLOCK!
+      if (dy < -38 && !defenseTriggered) {
         defDragStart = null;
         handleDefenseAttempt('block');
       }
@@ -1560,7 +1769,7 @@ export function renderMatchView(
     const pt = getCanvasCoords(e);
     lastPointerScreen = pt;
     const prev = strokeScreenPoints[strokeScreenPoints.length - 1];
-    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 5) {
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 4) {
       strokeScreenPoints.push(pt);
       strokeFloorPoints.push(toFloor(pt));
     }
@@ -1575,7 +1784,7 @@ export function renderMatchView(
       defDragStart = null;
       dragPointerId = null;
       if (!defenseTriggered) {
-        const gesture = dy < -24 ? 'block' : Math.abs(dx) > 48 ? 'steal' : 'auto';
+        const gesture = dy < -22 ? 'block' : Math.abs(dx) > 44 ? 'steal' : 'auto';
         handleDefenseAttempt(gesture);
       }
       return;
@@ -1589,14 +1798,21 @@ export function renderMatchView(
     aim = null;
     strokeScreenPoints = [];
     strokeFloorPoints = [];
-    if (finalAim) {
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    lastAimKind = null;
+    lastTargetMateId = null;
+    if (finalAim && finalAim.kind !== 'cancel') {
       executeAim(finalAim, pt);
     }
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     keysDown.add(e.code);
-    if (e.code === 'Space' && reboundWindowTimer > 0 && !playResolved) {
+    if (e.code === 'Escape' && dragging) {
+      e.preventDefault();
+      cancelActiveDrag();
+    } else if (e.code === 'Space' && reboundWindowTimer > 0 && !playResolved) {
       e.preventDefault();
       triggerPutbackAttempt();
     } else if (e.code === 'Space' && activePlay.kind === 'defense_stop' && !playResolved) {
@@ -1605,6 +1821,9 @@ export function renderMatchView(
     } else if (e.code === 'KeyF' && !playResolved) {
       e.preventDefault();
       triggerPumpFake();
+    } else if (e.code === 'KeyE' && !playResolved) {
+      e.preventDefault();
+      triggerCallScreen();
     }
   };
 
@@ -1642,14 +1861,18 @@ export function renderMatchView(
     }
 
     if (dragging && !playResolved && lastPointerScreen) {
-      shotTimingElapsed += rawDt;
+      if (lastAimKind === 'shot') {
+        rimHoldElapsed += rawDt;
+      } else {
+        rimHoldElapsed = 0;
+      }
       aim = computeAimPreview(lastPointerScreen);
     }
 
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;
     } else {
-      const timeScale = replayActive ? 0.42 : dragging && !playResolved ? 0.08 : 1.0;
+      const timeScale = replayActive ? 0.42 : dragging && !playResolved ? 0.07 : 1.0;
       const dt = rawDt * timeScale;
       updateSimulation(dt, rawDt);
     }
@@ -1919,7 +2142,7 @@ export function renderMatchView(
         driveTarget = null;
         driveQueue = [];
         const len = Math.hypot(kbX, kbY);
-        const step = holder.speed * 1.14 * dt;
+        const step = holder.speed * 1.28 * dt;
         holder.pos.x = clamp(holder.pos.x + (kbX / len) * step, -6.8, 6.8);
         holder.pos.y = clamp(holder.pos.y + (kbY / len) * step, 1.35, 13.0);
         if (kbX !== 0) holder.facing = kbX > 0 ? 1 : -1;
@@ -1927,18 +2150,37 @@ export function renderMatchView(
       }
     }
 
-    // Multi-point drawn path dribbling (Score! Hero + NBA dribble curves)
+    // Agile Multi-Point Drawn Path Dribbling (Score! Hero + NBA dribble curves)
     if (driveTarget && holder) {
       const d = dist2D(holder.pos, driveTarget);
       if (d < 0.24) {
         driveTarget = driveQueue.shift() ?? null;
         holder.pose = 'dribble';
       } else {
-        const step = Math.min(d, holder.speed * 1.2 * dt);
+        const step = Math.min(d, holder.speed * 1.48 * dt);
         holder.pos.x = clamp(holder.pos.x + ((driveTarget.x - holder.pos.x) / d) * step, -6.8, 6.8);
         holder.pos.y = clamp(holder.pos.y + ((driveTarget.y - holder.pos.y) / d) * step, 1.35, 13.0);
         holder.facing = driveTarget.x >= holder.pos.x ? 1 : -1;
         holder.pose = 'dribble';
+      }
+    }
+
+    // Live Drive-and-Kick Off-Ball Spacing: when ball-handler penetrates the paint, weak-side shooter flares to corner 3!
+    if (
+      !driveSpacingTriggered &&
+      holder &&
+      activePlay.kind !== 'free_throw' &&
+      holder.pos.y < 5.0 &&
+      Math.abs(holder.pos.x) < 3.4
+    ) {
+      driveSpacingTriggered = true;
+      const weakSideSign = holder.pos.x >= 0 ? -1 : 1;
+      const shooterMate = activePlay.actors.find(
+        (a) => a.team === 'offense' && !a.hasBall && !a.isScreener,
+      );
+      if (shooterMate) {
+        shooterMate.targetPos = { x: weakSideSign * 6.45, y: 2.55 };
+        shooterMate.cutDelay = 0;
       }
     }
 
@@ -1959,15 +2201,40 @@ export function renderMatchView(
       triggerCallout('¡DOBLE MARCAJE 2x1!', 'Al estar ON FIRE te mandan ayuda · Dobla al libre', '#f59e0b');
     }
 
+    // Paint Help-Defense Rotation: if holder attacks the rim, closest rim protector steps in to help!
+    const paintHelperId =
+      holder && holder.pos.y < 4.6 && Math.abs(holder.pos.x) < 3.2
+        ? activePlay.actors
+            .filter((a) => a.team === 'defense' && !(a.pose === 'screen' && a.poseTimer > 0))
+            .sort((a, b) => dist2D(a.pos, { x: HOOP_POS.x, y: HOOP_POS.y + 1.4 }) - dist2D(b.pos, { x: HOOP_POS.x, y: HOOP_POS.y + 1.4 }))[0]
+            ?.id ?? null
+        : null;
+
     const activeScreeners = activePlay.actors.filter(
-      (a) => a.team === 'offense' && a.isScreener && playElapsed < a.cutDelay + 0.35,
+      (a) => a.team === 'offense' && a.isScreener && playElapsed < a.cutDelay + 0.4,
     );
 
     for (const actor of activePlay.actors) {
       if (actor.poseTimer > 0) actor.poseTimer = Math.max(0, actor.poseTimer - dt);
 
       if (actor.team === 'offense' && !actor.hasBall && activePlay.kind !== 'free_throw') {
-        if (playElapsed >= actor.cutDelay) {
+        if (actor.isScreener && playElapsed < actor.cutDelay) {
+          // Run to screen spot first, then plant solid physical screen!
+          const ds = dist2D(actor.pos, actor.targetPos);
+          if (ds > 0.25) {
+            const step = Math.min(ds, actor.speed * 1.18 * dt);
+            actor.pos.x += ((actor.targetPos.x - actor.pos.x) / ds) * step;
+            actor.pos.y += ((actor.targetPos.y - actor.pos.y) / ds) * step;
+            actor.facing = actor.targetPos.x >= actor.pos.x ? 1 : -1;
+            actor.pose = 'run';
+          } else {
+            actor.pose = 'screen';
+          }
+        } else if (playElapsed >= actor.cutDelay) {
+          if (actor.isScreener && actor.secondaryTarget) {
+            actor.targetPos = { ...actor.secondaryTarget };
+            actor.secondaryTarget = undefined;
+          }
           const d = dist2D(actor.pos, actor.targetPos);
           if (d > 0.14) {
             const step = Math.min(d, actor.speed * dt);
@@ -1979,8 +2246,6 @@ export function renderMatchView(
             actor.pose = 'idle';
             actor.facing = HOOP_POS.x >= actor.pos.x ? 1 : -1;
           }
-        } else if (actor.isScreener) {
-          actor.pose = 'screen';
         }
       } else if (actor.team === 'defense' && activePlay.kind !== 'free_throw') {
         // Respect ankle-breaker / physical screen stun so screened defenders pause cleanly
@@ -1988,15 +2253,18 @@ export function renderMatchView(
           continue;
         }
         const isTrapping = trapperId === actor.id && holder;
+        const isHelpingPaint = !isTrapping && paintHelperId === actor.id && holder;
         const target =
           isTrapping && holder
             ? { x: holder.pos.x + (actor.pos.x >= holder.pos.x ? 0.85 : -0.85), y: holder.pos.y - 0.55 }
-            : holder && dist2D(actor.pos, holder.pos) < 3.4
-              ? holder.pos
-              : actor.targetPos;
+            : isHelpingPaint && holder
+              ? { x: lerp(holder.pos.x, HOOP_POS.x, 0.35), y: clamp(holder.pos.y - 0.75, 1.85, 4.2) }
+              : holder && dist2D(actor.pos, holder.pos) < 3.4
+                ? holder.pos
+                : actor.targetPos;
         const guardPoint: Vec2 = {
-          x: lerp(target.x, HOOP_POS.x, isTrapping ? 0.08 : 0.22),
-          y: lerp(target.y, HOOP_POS.y, isTrapping ? 0.08 : 0.22),
+          x: lerp(target.x, HOOP_POS.x, isTrapping ? 0.08 : isHelpingPaint ? 0.12 : 0.22),
+          y: lerp(target.y, HOOP_POS.y, isTrapping ? 0.08 : isHelpingPaint ? 0.12 : 0.22),
         };
         const d = dist2D(actor.pos, guardPoint);
         if (d > 0.18) {

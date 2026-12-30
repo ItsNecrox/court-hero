@@ -163,3 +163,71 @@ describe('3D Basketball Flight, Curve & Rim Physics', () => {
     expect(ball.scored).toBe(true);
   });
 });
+
+import {
+  analyzeScreenStroke,
+  computeShotTimingPhase,
+  isCancelZone,
+  isSwipeTargetingHoop,
+  screenBendToCourtCurve,
+} from '../engine/gesture.ts';
+
+describe('Score! Hero Swipe Gesture Engine', () => {
+  it('detects curved vs straight strokes accurately regardless of start position', () => {
+    const straight = analyzeScreenStroke([
+      { x: 400, y: 600 },
+      { x: 450, y: 500 },
+      { x: 500, y: 400 },
+      { x: 550, y: 300 },
+    ]);
+    expect(straight.isCurved).toBe(false);
+    expect(Math.abs(straight.bendRatio)).toBeLessThan(0.1);
+
+    const curved = analyzeScreenStroke([
+      { x: 400, y: 600 },
+      { x: 485, y: 520 },
+      { x: 530, y: 420 },
+      { x: 490, y: 320 },
+      { x: 420, y: 240 },
+    ]);
+    expect(curved.isCurved).toBe(true);
+    expect(Math.abs(curved.bendRatio)).toBeGreaterThan(0.35);
+
+    const courtBend = screenBendToCourtCurve(curved.bendRatio, { x: -2, y: 8 }, { x: 2, y: 4 });
+    expect(Math.hypot(courtBend.x, courtBend.y)).toBeGreaterThan(0.5);
+  });
+
+  it('keeps high-arc shots above the rim locked to hoop without dropping back into dribble', () => {
+    const rim = { x: 640, y: 220 };
+    const holder = { x: 520, y: 560 };
+    const highPointer = { x: 660, y: 90 }; // 130px above rim!
+    expect(
+      isSwipeTargetingHoop({
+        pointer: highPointer,
+        strokeStart: holder,
+        rimScreen: rim,
+        holderScreen: holder,
+        wasTargetingHoop: false,
+        isFreeThrow: false,
+        dragDistPx: 490,
+      }),
+    ).toBe(true);
+  });
+
+  it('recognizes deadzone and pull-back cancel gestures cleanly', () => {
+    expect(isCancelZone({ pointer: { x: 305, y: 504 }, strokeStart: { x: 300, y: 500 }, maxReachedDistPx: 8 })).toBe(true);
+    expect(isCancelZone({ pointer: { x: 315, y: 510 }, strokeStart: { x: 300, y: 500 }, maxReachedDistPx: 140 })).toBe(true);
+    expect(isCancelZone({ pointer: { x: 420, y: 350 }, strokeStart: { x: 300, y: 500 }, maxReachedDistPx: 192 })).toBe(false);
+  });
+
+  it('supports dual-mode shooting: quick Score! Hero swipe (<0.30s) and smooth Hold-to-Green meter', () => {
+    const quick = computeShotTimingPhase(0.18);
+    expect(quick.holdMeterActive).toBe(false);
+
+    const holdMid = computeShotTimingPhase(0.30 + 0.72 / 0.94);
+    expect(holdMid.holdMeterActive).toBe(true);
+    expect(holdMid.phase).toBeGreaterThan(0.65);
+    expect(holdMid.phase).toBeLessThan(0.8);
+  });
+});
+

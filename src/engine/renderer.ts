@@ -16,7 +16,7 @@ import {
 } from './math.ts';
 
 export interface AimPreview {
-  kind: 'pass' | 'bounce_pass' | 'lob' | 'shot' | 'dunk' | 'drive' | 'defend';
+  kind: 'pass' | 'bounce_pass' | 'lob' | 'shot' | 'dunk' | 'drive' | 'defend' | 'cancel';
   points: Vec3[];
   drawnStroke?: Vec2[];
   curveOffset?: Vec2;
@@ -26,6 +26,8 @@ export interface AimPreview {
   isBankShot?: boolean;
   isFadeaway?: boolean;
   isHighArc?: boolean;
+  isFloater?: boolean;
+  isEurostep?: boolean;
   isStepBack?: boolean;
   shotChancePct?: number;
   timingPhase?: number; // 0..1 live NBA 2K shot release timing sweep!

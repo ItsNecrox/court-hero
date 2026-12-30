@@ -1099,6 +1099,125 @@ export function createStanchionPadTexture(homeColor: string, homeShort: string):
   return tex;
 }
 
+export function createChampionshipBannerTexture(params: {
+  bgColor: string;
+  accentColor: string;
+  clubShort: string;
+  title: string;
+  subtitle: string;
+  isRetiredJersey?: boolean;
+}): THREE.CanvasTexture {
+  const w = 256;
+  const h = 384;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, shadeHex(params.bgColor, 14));
+  grad.addColorStop(1, shadeHex(params.bgColor, -26));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle woven fabric vertical sheen
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  for (let x = 0; x < w; x += 8) {
+    ctx.fillRect(x, 0, 3, h);
+  }
+
+  // Gold perimeter championship border
+  ctx.strokeStyle = params.accentColor;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(12, 12, w - 24, h - 24);
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(24, 24, w - 48, h - 48);
+
+  const ink = isHexLight(params.bgColor) ? '#111622' : '#f8f5ef';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Top club header
+  ctx.fillStyle = params.accentColor;
+  ctx.font = '800 28px "Barlow Condensed", sans-serif';
+  ctx.fillText(params.clubShort.toUpperCase().slice(0, 5), w * 0.5, 58);
+
+  if (params.isRetiredJersey) {
+    // Retired jersey emblem
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.roundRect(48, 96, w - 96, 176, 16);
+    ctx.fill();
+    ctx.strokeStyle = params.accentColor;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = ink;
+    ctx.font = '800 96px "Barlow Condensed", sans-serif';
+    ctx.fillText(params.title, w * 0.5, 182);
+
+    ctx.fillStyle = params.accentColor;
+    ctx.font = '800 26px "Barlow Condensed", sans-serif';
+    ctx.fillText(params.subtitle.toUpperCase(), w * 0.5, 314);
+  } else {
+    // Championship trophy star & year
+    ctx.fillStyle = params.accentColor;
+    ctx.font = '800 44px "Inter", sans-serif';
+    ctx.fillText('★', w * 0.5, 118);
+
+    ctx.fillStyle = ink;
+    ctx.font = '800 38px "Barlow Condensed", sans-serif';
+    ctx.fillText(params.title.toUpperCase(), w * 0.5, 188);
+
+    ctx.fillStyle = params.accentColor;
+    ctx.font = '800 58px "Barlow Condensed", sans-serif';
+    ctx.fillText(params.subtitle, w * 0.5, 256);
+
+    ctx.fillStyle = ink;
+    ctx.globalAlpha = 0.78;
+    ctx.font = '700 20px "Barlow Condensed", sans-serif';
+    ctx.fillText('WORLD BASKETBALL', w * 0.5, 326);
+    ctx.globalAlpha = 1;
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+export function createScorersTableTexture(homeColor: string, homeShort: string, arenaName: string): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0, '#0a0f18');
+  grad.addColorStop(0.5, shadeHex(homeColor, -18));
+  grad.addColorStop(1, '#0a0f18');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = '#e6b325';
+  ctx.fillRect(0, 0, w, 8);
+  ctx.fillRect(0, h - 8, w, 8);
+
+  ctx.fillStyle = '#f8f5ef';
+  ctx.font = '800 44px "Barlow Condensed", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`MESA OFICIAL  •  ${homeShort.toUpperCase()}  •  ${arenaName.toUpperCase().slice(0, 20)}  •  LIVE STATS`, w * 0.5, h * 0.52);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 function isHexLight(hex: string): boolean {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return false;
