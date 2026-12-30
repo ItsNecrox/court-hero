@@ -12,7 +12,6 @@ import {
 } from '../engine/math.ts';
 import {
   createInitialBall,
-  extractStrokeCurve,
   sampleBouncePassTrajectory,
   sampleTrajectory,
   solveBallisticVelocity,
@@ -21,6 +20,13 @@ import {
   stepBallPhysics,
   type BallState,
 } from '../engine/physics.ts';
+import {
+  analyzeScreenStroke,
+  computeShotTimingPhase,
+  isCancelZone,
+  isSwipeTargetingHoop,
+  screenBendToCourtCurve,
+} from '../engine/gesture.ts';
 import type { AimPreview, FloatingCallout } from '../engine/renderer.ts';
 import { CourtStage3D } from '../engine/scene3d.ts';
 import { loadGameSettings, saveGameSettings, triggerHaptic } from '../sim/settings.ts';
@@ -133,7 +139,10 @@ export function renderTrainingDrillView(
   let defenseTriggered = false;
   let dragging = false;
   let strokeScreen: Vec2[] = [];
-  let strokeFloor: Vec2[] = [];
+  let maxDragDistPx = 0;
+  let rimHoldElapsed = 0;
+  let lastPtrScreen: Vec2 | null = null;
+  let wasTargetingHoop = false;
 
   const camera: Camera25D = { width: 840, height: 500, panX: 0, panY: 0, zoom: 1.03, shakeX: 0, shakeY: 0 };
 
@@ -145,21 +154,16 @@ export function renderTrainingDrillView(
     return projectCourtToScreen(pos, camera);
   };
 
-  const toFloor = (localPt: Vec2): Vec2 => {
-    if (stage.isWebGLActive()) {
-      const r = canvas.getBoundingClientRect();
-      return stage.screenToCourtFloor(r.left + localPt.x, r.top + localPt.y);
-    }
-    return screenToCourtFloor(localPt.x, localPt.y, camera);
-  };
-
   function setupRep(): void {
     repDone = false;
     holdTimer = 0;
     aim = null;
     dragging = false;
     strokeScreen = [];
-    strokeFloor = [];
+    maxDragDistPx = 0;
+    rimHoldElapsed = 0;
+    lastPtrScreen = null;
+    wasTargetingHoop = false;
     defenseProgress = 0;
     defenseTriggered = false;
     hitsEl.textContent = isAllStar3pt ? `${allStarPoints} pts (Obj. ${allStarTargetPts})` : `${hits} / ${totalReps}`;
@@ -314,38 +318,85 @@ export function renderTrainingDrillView(
     if (repDone || ball.mode !== 'held') return null;
     const hero = actors.find((a) => a.id === 'hero')!;
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.8 };
+    const strokeStart = strokeScreen[0] ?? pt;
+    const stats = analyzeScreenStroke(strokeScreen);
+    maxDragDistPx = Math.max(maxDragDistPx, stats.dragDistPx);
+
+    if (isCancelZone({ pointer: pt, strokeStart, maxReachedDistPx: maxDragDistPx })) {
+      wasTargetingHoop = false;
+      rimHoldElapsed = 0;
+      if (maxDragDistPx >= 46) {
+        return {
+          kind: 'cancel',
+          points: [{ x: hero.pos.x, y: hero.pos.y, z: 1.5 }, { x: hero.pos.x, y: hero.pos.y, z: 1.55 }],
+          drawnStroke: [...strokeScreen],
+          quality: 0.45,
+          label: '✕ SUELTA PARA CANCELAR',
+          subLabel: 'NO GASTARÁS ESTE INTENTO',
+        };
+      }
+      return null;
+    }
 
     if (mode === 'shoot') {
       const rimScreen = toScreen(HOOP_POS);
-      const errX = clamp((pt.x - rimScreen.x) / 95, -1, 1);
-      const errY = clamp((pt.y - rimScreen.y) / 95, -1, 1);
-      const quality = clamp(1 - Math.hypot(errX, errY) * 0.78, 0.2, 0.98);
-      const target: Vec3 = { x: HOOP_POS.x + errX * 0.34, y: HOOP_POS.y + errY * 0.25, z: HOOP_POS.z };
-      const { vel, curveAccel, flightTime } = solveBallisticVelocity(startBall, target, 1.9);
+      const heroScreen = toScreen({ x: hero.pos.x, y: hero.pos.y, z: 1.1 });
+      const targeting = isSwipeTargetingHoop({
+        pointer: pt,
+        strokeStart,
+        rimScreen,
+        holderScreen: heroScreen,
+        wasTargetingHoop,
+        isFreeThrow: false,
+        dragDistPx: stats.dragDistPx,
+      });
+      wasTargetingHoop = targeting;
+      if (!targeting) {
+        rimHoldElapsed = 0;
+      }
+      const errX = clamp((pt.x - rimScreen.x) / 135, -1, 1);
+      const errY = clamp((pt.y - rimScreen.y) / 145, -1, 1);
+      const aimPrecision = clamp(1 - Math.hypot(errX * 0.72, errY * 0.42) * 0.55, 0.45, 0.98);
+      const timing = computeShotTimingPhase(rimHoldElapsed);
+      const sweetStart = 0.56;
+      const sweetEnd = 0.88;
+      const inGreen = timing.holdMeterActive && timing.phase >= sweetStart && timing.phase <= sweetEnd;
+      const quality = clamp(aimPrecision + (inGreen ? 0.18 : 0), 0.35, 0.99);
+      const target: Vec3 = { x: HOOP_POS.x + errX * 0.24, y: HOOP_POS.y + errY * 0.18, z: HOOP_POS.z };
+      const { vel, curveAccel, flightTime } = solveBallisticVelocity(startBall, target, 2.02);
       return {
         kind: 'shot',
         points: sampleTrajectory(startBall, vel, flightTime, 18, curveAccel),
         drawnStroke: [...strokeScreen],
         targetPos: { x: target.x, y: target.y },
+        timingPhase: timing.holdMeterActive ? timing.phase : undefined,
+        timingSweetStart: timing.holdMeterActive ? sweetStart : undefined,
+        timingSweetEnd: timing.holdMeterActive ? sweetEnd : undefined,
         quality,
-        label: quality > 0.78 ? '¡ARCO PERFECTO!' : 'APUNTA AL CENTRO',
+        label: inGreen ? '¡ZONA VERDE · SUELTA YA!' : quality > 0.78 ? '¡ARCO PERFECTO!' : 'APUNTA AL ARO',
+        subLabel: timing.holdMeterActive
+          ? inGreen
+            ? 'RELEASE PERFECTO'
+            : 'ESPERA LA AGUJA EN VERDE'
+          : 'SUELTA RÁPIDO O MANTÉN PARA VERDE',
       };
     }
 
     if (mode === 'pass') {
       const mate = actors.find((a) => a.id === 'target_mate')!;
-      const curveOffset = extractStrokeCurve(strokeFloor, hero.pos, mate.pos);
+      const curveOffset = screenBendToCourtCurve(stats.bendRatio, hero.pos, mate.pos, 2.15);
       const target3: Vec3 = { x: mate.pos.x, y: mate.pos.y, z: 1.35 };
       const { vel, curveAccel, flightTime } = solveBallisticVelocity(startBall, target3, 0.55, curveOffset);
-      const curved = Math.hypot(curveOffset.x, curveOffset.y) > 0.3;
+      const curved = stats.isCurved && Math.hypot(curveOffset.x, curveOffset.y) > 0.32;
       return {
         kind: 'pass',
         points: sampleTrajectory(startBall, vel, flightTime, 18, curveAccel),
         drawnStroke: [...strokeScreen],
         curveOffset,
         targetPos: { ...mate.pos },
-        quality: curved ? 0.94 : 0.6,
-        label: curved ? '¡PASE CON CURVA!' : 'CURVA ALREDEDOR DEL DEFENSOR',
+        quality: curved ? 0.96 : 0.62,
+        label: curved ? '¡PASE CON CURVA!' : 'DIBUJA UNA CURVA ALREDEDOR DEL DEFENSOR',
+        subLabel: curved ? 'TRAYECTORIA LIMPIA · SUELTA' : 'CURVA TU TRAZO A IZQUIERDA O DERECHA',
       };
     }
 
@@ -383,18 +434,24 @@ export function renderTrainingDrillView(
     }
     if (ball.mode !== 'held') return;
     dragging = true;
+    maxDragDistPx = 0;
+    rimHoldElapsed = 0;
+    wasTargetingHoop = false;
     canvas.setPointerCapture(e.pointerId);
     const pt = getCoords(e);
+    lastPtrScreen = pt;
     strokeScreen = [pt];
-    strokeFloor = [toFloor(pt)];
     aim = computeDrillAim(pt);
   };
 
   const onMove = (e: PointerEvent) => {
     if (!dragging) return;
     const pt = getCoords(e);
-    strokeScreen.push(pt);
-    strokeFloor.push(toFloor(pt));
+    lastPtrScreen = pt;
+    const prev = strokeScreen[strokeScreen.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 3) {
+      strokeScreen.push(pt);
+    }
     aim = computeDrillAim(pt);
   };
 
@@ -402,27 +459,42 @@ export function renderTrainingDrillView(
     if (!dragging) return;
     dragging = false;
     const pt = getCoords(e);
+    lastPtrScreen = null;
     const selected = computeDrillAim(pt);
     aim = null;
-    if (!selected) return;
+    strokeScreen = [];
+    if (!selected || selected.kind === 'cancel') return;
 
     const hero = actors.find((a) => a.id === 'hero')!;
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.8 };
 
     if (mode === 'shoot') {
       const rimScreen = toScreen(HOOP_POS);
-      const errX = clamp((pt.x - rimScreen.x) / 95, -1, 1);
-      const errY = clamp((pt.y - rimScreen.y) / 95, -1, 1);
-      const spread = clamp((95 - career.player.skills[skill]) * 0.0025, 0.02, 0.12);
+      const errX = clamp((pt.x - rimScreen.x) / 135, -1, 1);
+      const errY = clamp((pt.y - rimScreen.y) / 145, -1, 1);
+      const usedMeter = typeof selected.timingPhase === 'number';
+      const inGreen =
+        usedMeter &&
+        selected.timingPhase! >= (selected.timingSweetStart ?? 0.56) &&
+        selected.timingPhase! <= (selected.timingSweetEnd ?? 0.88);
+      const baseSpread = clamp((95 - career.player.skills[skill]) * 0.0024, 0.018, 0.11);
+      const spread = inGreen ? baseSpread * 0.22 : usedMeter ? baseSpread * 1.15 : baseSpread * 0.72;
+      const aimWeight = inGreen ? 0.06 : 0.15;
       const target: Vec3 = {
-        x: HOOP_POS.x + errX * 0.25 + (Math.random() * 2 - 1) * spread,
-        y: HOOP_POS.y + errY * 0.18 + (Math.random() * 2 - 1) * spread,
+        x: HOOP_POS.x + errX * aimWeight + (Math.random() * 2 - 1) * spread,
+        y: HOOP_POS.y + errY * (aimWeight * 0.75) + (Math.random() * 2 - 1) * spread,
         z: HOOP_POS.z,
       };
-      const { vel, curveAccel, flightTime } = solveBallisticVelocity(startBall, target, 1.9);
+      const { vel, curveAccel, flightTime } = solveBallisticVelocity(startBall, target, 2.02);
       hero.hasBall = false;
       hero.pose = 'shoot';
       hero.vz = 2.6;
+      if (inGreen) {
+        audio.greenRelease();
+        stage.setShotTrailAccent('green');
+      } else {
+        stage.setShotTrailAccent('normal');
+      }
       ball.mode = 'shot';
       ball.holderId = null;
       ball.pos = { ...startBall };
@@ -495,6 +567,11 @@ export function renderTrainingDrillView(
     const rect = stageWrap.getBoundingClientRect();
     camera.width = Math.max(320, Math.round(rect.width));
     camera.height = Math.max(240, Math.round(rect.height));
+
+    if (dragging && !repDone && lastPtrScreen && mode === 'shoot') {
+      if (wasTargetingHoop) rimHoldElapsed += dt;
+      aim = computeDrillAim(lastPtrScreen);
+    }
 
     for (const a of actors) {
       if (a.z > 0 || a.vz !== 0) {
@@ -693,8 +770,7 @@ export function renderInteractiveTutorialOrShootaround(
   const toScreen = (pos: Vec3): Vec2 => {
     if (stage.isWebGLActive()) {
       const p = stage.projectWorldToScreen(pos.x, pos.y, pos.z);
-      const r = canvas.getBoundingClientRect();
-      return { x: p.x - r.left, y: p.y - r.top };
+      return { x: p.x, y: p.y };
     }
     return projectCourtToScreen(pos, camera);
   };
@@ -712,9 +788,10 @@ export function renderInteractiveTutorialOrShootaround(
   let callout: FloatingCallout | null = null;
   let dragging = false;
   let strokePts: Vec2[] = [];
-  let strokeFloor: Vec2[] = [];
   let lastPtr: Vec2 | null = null;
-  let timingElapsed = 0;
+  let rimHoldElapsed = 0;
+  let maxDragDistPx = 0;
+  let wasTargetingHoop = false;
   let driveTarget: Vec2 | null = null;
   let defenseProgress = 0;
   let stepResolved = false;
@@ -754,6 +831,9 @@ export function renderInteractiveTutorialOrShootaround(
     holdTimer = 0;
     dragging = false;
     aim = null;
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    wasTargetingHoop = false;
     driveTarget = null;
     defenseProgress = 0;
 
@@ -763,7 +843,7 @@ export function renderInteractiveTutorialOrShootaround(
       ball = createInitialBall('hero', { x: spot.x + 0.32, y: spot.y, z: 1.0 });
       titleEl.textContent = 'Pista Libre 3D · Sin coste de energía';
       descEl.textContent =
-        'Muévete con W/A/S/D o dibuja regates por el suelo · Arrastra al aro y suelta en VERDE · Prueba tiros a tablero desde los laterales.';
+        'Muévete con W/A/S/D o dibuja regates · Desliza al aro (tiro rápido o mantén en VERDE) · Vuelve atrás para cancelar.';
       badgeEl.textContent = `Mejor racha: ${bestStreak}`;
       statEl.textContent = `${makes}/${attempts} · Racha ${streak}`;
       return;
@@ -851,66 +931,113 @@ export function renderInteractiveTutorialOrShootaround(
     showCallout('¡COMPLETADO!', msg, '#27c96d');
   }
 
-  function getTimingPhase(): number {
-    const cyc = (timingElapsed * 1.35) % 2;
-    return cyc <= 1 ? cyc : 2 - cyc;
-  }
-
   function computeAim(ptr: Vec2): AimPreview | null {
     if (stepResolved || (mode === 'tutorial' && stepIdx === 3)) return null;
     const hero = actors.find((a) => a.isHero);
     if (!hero || !hero.hasBall) return null;
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 1.95 };
-    const floorTgt = toFloor(ptr);
-    const rimScr = toScreen(HOOP_POS);
+    const strokeStart = strokePts[0] ?? ptr;
+    const stats = analyzeScreenStroke(strokePts);
+    maxDragDistPx = Math.max(maxDragDistPx, stats.dragDistPx);
 
-    // Pass target in step 2
-    const mate = actors.find((a) => a.id === 'mate');
-    if (mate && dist2D(floorTgt, mate.pos) < 2.2) {
-      const targetPos: Vec3 = { x: mate.pos.x, y: mate.pos.y, z: 1.3 };
-      const solved = solveBouncePassVelocity(startBall, targetPos);
-      return {
-        kind: 'bounce_pass',
-        points: sampleBouncePassTrajectory(startBall, solved.vel, solved.flightTime, 22),
-        drawnStroke: [...strokePts],
-        targetActorId: mate.id,
-        targetPos: { ...mate.pos },
-        quality: 0.94,
-        label: 'PASE PICADO A COMPAÑERO #23',
-        subLabel: 'Bote limpio por debajo del defensor',
-      };
+    if (isCancelZone({ pointer: ptr, strokeStart, maxReachedDistPx: maxDragDistPx })) {
+      wasTargetingHoop = false;
+      rimHoldElapsed = 0;
+      if (maxDragDistPx >= 46) {
+        return {
+          kind: 'cancel',
+          points: [{ x: hero.pos.x, y: hero.pos.y, z: 1.5 }, { x: hero.pos.x, y: hero.pos.y, z: 1.55 }],
+          drawnStroke: [...strokePts],
+          quality: 0.45,
+          label: '✕ SUELTA PARA CANCELAR',
+          subLabel: 'SIN LANZAMIENTO',
+        };
+      }
+      return null;
     }
 
-    // Shot toward rim
-    const distRim = Math.hypot(ptr.x - rimScr.x, ptr.y - rimScr.y);
-    if (distRim < 165 || floorTgt.y < 3.4) {
+    const floorTgt = toFloor(ptr);
+    const rimScr = toScreen(HOOP_POS);
+    const heroScr = toScreen({ x: hero.pos.x, y: hero.pos.y, z: 1.15 });
+
+    // Pass target in tutorial step 2 (magnetic screen-space snap)
+    const mate = actors.find((a) => a.id === 'mate');
+    if (mate) {
+      const mateScr = toScreen({ x: mate.pos.x, y: mate.pos.y, z: 1.1 });
+      if (Math.hypot(ptr.x - mateScr.x, ptr.y - mateScr.y) < 105 || dist2D(floorTgt, mate.pos) < 2.2) {
+        wasTargetingHoop = false;
+        rimHoldElapsed = 0;
+        const targetPos: Vec3 = { x: mate.pos.x, y: mate.pos.y, z: 1.3 };
+        const solved = solveBouncePassVelocity(startBall, targetPos);
+        return {
+          kind: 'bounce_pass',
+          points: sampleBouncePassTrajectory(startBall, solved.vel, solved.flightTime, 22),
+          drawnStroke: [...strokePts],
+          targetActorId: mate.id,
+          targetPos: { ...mate.pos },
+          quality: 0.94,
+          label: 'PASE PICADO A COMPAÑERO #23',
+          subLabel: 'Bote limpio por debajo del defensor',
+        };
+      }
+    }
+
+    // Shot toward rim with unified Score! Hero hysteresis + dual-mode Quick / Hold-to-Green
+    const targetingHoop = isSwipeTargetingHoop({
+      pointer: ptr,
+      strokeStart,
+      rimScreen: rimScr,
+      holderScreen: heroScr,
+      wasTargetingHoop,
+      isFreeThrow: false,
+      dragDistPx: stats.dragDistPx,
+    });
+    if (targetingHoop) {
+      wasTargetingHoop = true;
       const isBank = Math.abs(hero.pos.x) > 1.8 && hero.pos.y > 2.2 && hero.pos.y < 6.6;
-      const phase = getTimingPhase();
+      const timing = computeShotTimingPhase(rimHoldElapsed);
       const sweetStart = 0.56;
       const sweetEnd = 0.88;
-      const inGreen = phase >= sweetStart && phase <= sweetEnd;
+      const inGreen = timing.holdMeterActive && timing.phase >= sweetStart && timing.phase <= sweetEnd;
+      const errX = clamp((ptr.x - rimScr.x) / 135, -1, 1);
+      const errY = clamp((ptr.y - rimScr.y) / 145, -1, 1);
+      const aimPrec = clamp(1 - Math.hypot(errX * 0.72, errY * 0.42) * 0.52, 0.52, 0.98);
       const solved = isBank
         ? solveBankShotVelocity(startBall, HOOP_POS, 1.62)
-        : solveBallisticVelocity(startBall, HOOP_POS, 1.9);
+        : solveBallisticVelocity(startBall, HOOP_POS, 1.95);
       return {
         kind: 'shot',
         points: sampleTrajectory(startBall, solved.vel, solved.flightTime, 20, solved.curveAccel),
         drawnStroke: [...strokePts],
         targetPos: { x: HOOP_POS.x, y: HOOP_POS.y },
         isBankShot: isBank,
-        timingPhase: phase,
-        timingSweetStart: sweetStart,
-        timingSweetEnd: sweetEnd,
-        shotChancePct: inGreen ? 96 : 74,
-        quality: inGreen ? 0.96 : 0.72,
+        timingPhase: timing.holdMeterActive ? timing.phase : undefined,
+        timingSweetStart: timing.holdMeterActive ? sweetStart : undefined,
+        timingSweetEnd: timing.holdMeterActive ? sweetEnd : undefined,
+        shotChancePct: Math.round(clamp(54 + (inGreen ? 43 : aimPrec * 38), 45, 98)),
+        quality: inGreen ? 0.97 : aimPrec,
         label: isBank ? 'TIRO A TABLERO' : 'TIRO EN SUSPENSIÓN',
-        subLabel: inGreen ? '96% ACIERTO · ¡SUELTA EN VERDE!' : 'Espera la aguja en la zona verde',
+        subLabel: timing.holdMeterActive
+          ? inGreen
+            ? '97% ACIERTO · ¡SUELTA EN VERDE!'
+            : 'Espera la aguja en la zona verde'
+          : 'Suelta rápido o mantén para medidor VERDE',
       };
     }
 
-    // Floor dribble / crossover
-    if (dist2D(hero.pos, floorTgt) > 0.8) {
-      const dest: Vec2 = { x: clamp(floorTgt.x, -6.5, 6.5), y: clamp(floorTgt.y, 1.8, 12.2) };
+    wasTargetingHoop = false;
+    rimHoldElapsed = 0;
+
+    // Floor dribble / crossover (direct or relative swipe direction)
+    let dest: Vec2 = { x: clamp(floorTgt.x, -6.5, 6.5), y: clamp(floorTgt.y, 1.8, 12.2) };
+    if (dist2D(hero.pos, dest) < 0.85 && stats.dragDistPx >= 28) {
+      const scale = clamp(stats.dragDistPx / 52, 1.4, 3.6);
+      dest = {
+        x: clamp(hero.pos.x + stats.dirX * scale, -6.5, 6.5),
+        y: clamp(hero.pos.y + stats.dirY * scale, 1.8, 12.2),
+      };
+    }
+    if (dist2D(hero.pos, dest) > 0.72) {
       const pts: Vec3[] = [];
       for (let i = 0; i <= 10; i++) {
         pts.push({ x: lerp(hero.pos.x, dest.x, i / 10), y: lerp(hero.pos.y, dest.y, i / 10), z: 0.14 });
@@ -920,8 +1047,8 @@ export function renderInteractiveTutorialOrShootaround(
         points: pts,
         drawnStroke: [...strokePts],
         targetPos: dest,
-        quality: 0.92,
-        label: 'CROSSOVER / REGATE',
+        quality: stats.isCurved ? 0.96 : 0.92,
+        label: stats.isCurved ? 'CROSSOVER CON CURVA' : 'CROSSOVER / REGATE',
         subLabel: 'Suelta para botar hacia este punto',
       };
     }
@@ -959,11 +1086,13 @@ export function renderInteractiveTutorialOrShootaround(
     }
     if (ball.mode !== 'held') return;
     dragging = true;
-    timingElapsed = 0;
+    rimHoldElapsed = 0;
+    maxDragDistPx = 0;
+    wasTargetingHoop = false;
+    canvas.setPointerCapture(e.pointerId);
     const pt = getCoords(e);
     lastPtr = pt;
     strokePts = [pt];
-    strokeFloor = [toFloor(pt)];
     aim = computeAim(pt);
   };
 
@@ -971,8 +1100,10 @@ export function renderInteractiveTutorialOrShootaround(
     if (!dragging) return;
     const pt = getCoords(e);
     lastPtr = pt;
-    strokePts.push(pt);
-    strokeFloor.push(toFloor(pt));
+    const prev = strokePts[strokePts.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 3) {
+      strokePts.push(pt);
+    }
     aim = computeAim(pt);
   };
 
@@ -984,8 +1115,7 @@ export function renderInteractiveTutorialOrShootaround(
     const chosen = computeAim(pt);
     aim = null;
     strokePts = [];
-    strokeFloor = [];
-    if (!chosen) return;
+    if (!chosen || chosen.kind === 'cancel') return;
 
     const hero = actors.find((a) => a.isHero)!;
     const startBall: Vec3 = { x: hero.pos.x, y: hero.pos.y, z: 2.0 };
@@ -1020,11 +1150,12 @@ export function renderInteractiveTutorialOrShootaround(
     }
 
     if (chosen.kind === 'shot') {
+      const usedMeter = typeof chosen.timingPhase === 'number';
       const inGreen =
-        typeof chosen.timingPhase === 'number' &&
-        chosen.timingPhase >= (chosen.timingSweetStart ?? 0.56) &&
-        chosen.timingPhase <= (chosen.timingSweetEnd ?? 0.88);
-      const jitter = inGreen ? 0.03 : 0.16;
+        usedMeter &&
+        chosen.timingPhase! >= (chosen.timingSweetStart ?? 0.56) &&
+        chosen.timingPhase! <= (chosen.timingSweetEnd ?? 0.88);
+      const jitter = inGreen ? 0.03 : usedMeter ? 0.15 : 0.09;
       const target: Vec3 = {
         x: HOOP_POS.x + (Math.random() * 2 - 1) * jitter,
         y: HOOP_POS.y + (Math.random() * 2 - 1) * jitter * 0.8,
@@ -1032,7 +1163,7 @@ export function renderInteractiveTutorialOrShootaround(
       };
       const solved = chosen.isBankShot
         ? solveBankShotVelocity(startBall, target, 1.62)
-        : solveBallisticVelocity(startBall, target, 1.9);
+        : solveBallisticVelocity(startBall, target, 1.95);
       hero.hasBall = false;
       hero.pose = 'shoot';
       hero.poseTimer = 0.7;
@@ -1103,7 +1234,7 @@ export function renderInteractiveTutorialOrShootaround(
     camera.height = Math.max(240, Math.round(r.height));
 
     if (dragging && lastPtr && !stepResolved) {
-      timingElapsed += dt;
+      if (wasTargetingHoop) rimHoldElapsed += dt;
       aim = computeAim(lastPtr);
     }
 

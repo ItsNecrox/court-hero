@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { ArenaStyle, Vec2 } from '../types/game.ts';
 import { COURT_HALF_WIDTH, COURT_LENGTH, HOOP_POS, RIM_RADIUS, clamp, lerp } from './math.ts';
 import { createPlayerRig3D, makeStyleKey, updatePlayerRig3D, type PlayerRig3D } from './playerRig3d.ts';
@@ -16,6 +20,7 @@ import {
   createScorersTableTexture,
   createShotClockCanvas,
   createStanchionPadTexture,
+  createWovenNetTexture,
   getArenaBackdropTexture,
   paintJumbotronCanvas,
   updateShotClockCanvas,
@@ -51,22 +56,14 @@ interface VfxParticle {
   b: number;
 }
 
-interface FanSeatAnchor {
-  x: number;
-  y: number;
-  z: number;
-  rotY: number;
-  phase: number;
-  scaleY: number;
-}
-
 /**
  * Photorealistic 3D Broadcast WebGL Basketball Stage powered by Three.js:
- * - Studio Arena IBL (PMREMGenerator + RoomEnvironment) + ACES Filmic Tone Mapping + Hardware MSAA
- * - 2048x2048 Photographic Varnished Maple Hardwood with Clearcoat Physical reflections
- * - Multi-Tiered 3D Stadium Architecture: Stepped Lower Stands, VIP Skyboxes, Vomitories, Live Animated 3D Front-Row Crowd,
- *   Official LED Scorer's Table, Textured Championship & Retired-Jersey Banners & 4-Sided Jumbotron Cube
- * - Realistic 1.98m Microsoft Rocketbox 3D Athletes with Custom 3D Sneakers & Sleeves
+ * - Studio Arena IBL (PMREMGenerator + RoomEnvironment) + ACES Filmic Tone Mapping + Selective UnrealBloomPass + Hardware MSAA
+ * - 2048x2048 Photographic Varnished Maple Hardwood with 512px Clearcoat Physical reflections
+ * - Photorealistic 3D Stadium Architecture: Tempered Glass Courtside Barrier, Official LED Scorer's Table,
+ *   VIP Skyboxes, Vomitories, Textured Championship & Retired-Jersey Banners & 4-Sided Jumbotron Cube
+ * - Physical Breakaway Rim Flex + Alpha-Woven Braided Nylon Net with Elastic Swish Physics
+ * - Realistic 1.98m Microsoft Rocketbox 3D Athletes with Custom 3D Sneakers, Sleeves & Biomechanical Animations
  * - 3D VFX Particle Bursts (Green Swish Sparks, Dunk Shockwave, Crossover Chalk, Victory Confetti) & Dynamic Ball Trail
  * - Stable Camera-Lock during Score! Hero Swiping + Courtside & Broadcast TV Cameras + Orbital Replay + FOV Kick
  */
@@ -76,6 +73,8 @@ export class CourtStage3D {
   private hudCanvas: HTMLCanvasElement;
   private hudCtx: CanvasRenderingContext2D;
   private renderer: THREE.WebGLRenderer | null = null;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
@@ -115,19 +114,14 @@ export class CourtStage3D {
   private vfxPoints: THREE.Points | null = null;
   private vfxPosArr: Float32Array | null = null;
   private vfxColArr: Float32Array | null = null;
-  private refereeRightArm: THREE.Mesh | null = null;
-  private refereeSignalTimer = 0;
 
-  // Instanced Animated 3D Front-Row Crowd + Dynamic Celebration LED Rings
-  private fanTorsoMesh: THREE.InstancedMesh | null = null;
-  private fanHeadMesh: THREE.InstancedMesh | null = null;
-  private fanAnchors: FanSeatAnchor[] = [];
-  private fanDummy = new THREE.Object3D();
+  // Reactive Arena Celebration LED Rings & Breakaway Hydraulic Rim Pivot
   private arenaAccentMats: THREE.MeshBasicMaterial[] = [];
   private arenaBaseAccentHex = 0xe6b325;
   private arenaCelebrationTimer = 0;
   private arenaCelebrationHex = 0x22e58b;
   private disposableTextures: THREE.Texture[] = [];
+  private rimPivotGroup: THREE.Group | null = null;
 
   private netMesh: THREE.Mesh | null = null;
   private netBasePositions: Float32Array | null = null;
@@ -245,12 +239,10 @@ export class CourtStage3D {
     if (this.fallbackMode || !this.vfxParticles.length) return;
     if (kind === 'dunk') {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 4.4);
-      this.refereeSignalTimer = 1.4;
       this.arenaCelebrationTimer = 1.85;
       this.arenaCelebrationHex = 0xff6a1a;
     } else if (kind === 'green_swish') {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 2.2);
-      this.refereeSignalTimer = 1.2;
       this.arenaCelebrationTimer = 1.45;
       this.arenaCelebrationHex = 0x22e58b;
     } else if (kind === 'confetti') {
@@ -404,10 +396,14 @@ export class CourtStage3D {
     scene.add(courtSpot2);
     scene.add(courtSpot2.target);
 
-    // Crisp rim back-light to separate players cleanly against darkened stands
-    const rimBackLight = new THREE.DirectionalLight(0xbcd6ff, 0.52);
+    // Crisp rim back-light + opposite-side broadcast fill light for rich 3D player dimensionality
+    const rimBackLight = new THREE.DirectionalLight(0xbcd6ff, 0.56);
     rimBackLight.position.set(-4, 8.5, -9);
     scene.add(rimBackLight);
+
+    const fillLight = new THREE.DirectionalLight(0xdbe8ff, 0.44);
+    fillLight.position.set(-7.5, 9.5, 11.5);
+    scene.add(fillLight);
 
     // 3. 2048x2048 Photographic Maple Hardwood Floor with Balanced Polyurethane Clearcoat!
     const { map, roughnessMap, bumpMap } = createCourtTextures({
@@ -418,20 +414,41 @@ export class CourtStage3D {
     });
     this.courtKey = `${options.homeColor}|${options.awayColor}|${options.homeShort}|${options.arenaStyle}`;
 
-    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (skipped on Performance)
+    // Real-time planar glossy floor reflection mirror layered beneath the waxed maple clearcoat (512px on High!)
     if (this.graphicsQuality !== 'performance') {
+      const refRes = this.graphicsQuality === 'high' ? 512 : 256;
       const reflectorGeo = new THREE.PlaneGeometry(19, 18);
       const reflector = new Reflector(reflectorGeo, {
         clipBias: 0.003,
-        textureWidth: 256,
-        textureHeight: 256,
-        color: isGym ? 0x6f737c : 0x828894,
+        textureWidth: refRes,
+        textureHeight: refRes,
+        color: isGym ? 0x6f737c : 0x848b99,
         multisample: 0,
       });
       reflector.rotation.x = -Math.PI / 2;
       reflector.position.set(0, -0.004, 7.5);
       scene.add(reflector);
       this.floorReflector = reflector;
+    }
+
+    // Selective Broadcast Post-Processing (UnrealBloomPass for LEDs, spotlights, shot clock & green/fire VFX!)
+    if (this.renderer && this.graphicsQuality === 'high') {
+      try {
+        const rt = new THREE.WebGLRenderTarget(640, 360, {
+          type: THREE.HalfFloatType,
+          samples: 4,
+        });
+        const composer = new EffectComposer(this.renderer, rt);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloom = new UnrealBloomPass(new THREE.Vector2(640, 360), 0.28, 0.36, 0.90);
+        composer.addPass(bloom);
+        composer.addPass(new OutputPass());
+        this.composer = composer;
+        this.bloomPass = bloom;
+      } catch {
+        this.composer = null;
+        this.bloomPass = null;
+      }
     }
 
     const courtGeo = new THREE.PlaneGeometry(19, 18);
@@ -802,7 +819,7 @@ export class CourtStage3D {
     scLed.position.set(0, 4.30, 1.275);
     hoopGroup.add(scLed);
 
-    // Breakaway Orange Steel Rim + Mounting Plate + Gusset Brackets
+    // Breakaway Orange Steel Rim + Mounting Plate + Gusset Brackets (mounted on spring-hinge rimPivotGroup!)
     const rimPlate = new THREE.Mesh(
       new THREE.BoxGeometry(0.18, 0.12, 0.16),
       new THREE.MeshStandardMaterial({ color: 0xd94816, roughness: 0.32, metalness: 0.65 }),
@@ -810,6 +827,11 @@ export class CourtStage3D {
     rimPlate.position.set(0, HOOP_POS.z - 0.03, 1.26);
     hoopGroup.add(rimPlate);
 
+    const rimPivot = new THREE.Group();
+    rimPivot.position.set(HOOP_POS.x, HOOP_POS.z, 1.26);
+    this.rimPivotGroup = rimPivot;
+
+    const rimOffsetZ = HOOP_POS.y - 1.26;
     const rimMat = new THREE.MeshStandardMaterial({
       color: 0xec5014,
       roughness: 0.24,
@@ -817,25 +839,30 @@ export class CourtStage3D {
     });
     const rimMesh = new THREE.Mesh(new THREE.TorusGeometry(RIM_RADIUS, 0.022, 14, 36), rimMat);
     rimMesh.rotation.x = Math.PI / 2;
-    rimMesh.position.set(HOOP_POS.x, HOOP_POS.z, HOOP_POS.y);
+    rimMesh.position.set(0, 0, rimOffsetZ);
     rimMesh.castShadow = true;
-    hoopGroup.add(rimMesh);
+    rimPivot.add(rimMesh);
 
-    // Vertex-Deforming 3D Woven Nylon Net
-    const netGeo = new THREE.CylinderGeometry(RIM_RADIUS * 0.96, RIM_RADIUS * 0.56, 0.46, 18, 7, true);
+    // Vertex-Deforming 3D Alpha-Woven Braided Nylon Net (real braided cords + knots, zero wireframe look!)
+    const netTex = createWovenNetTexture();
+    this.disposableTextures.push(netTex);
+    const netGeo = new THREE.CylinderGeometry(RIM_RADIUS * 0.96, RIM_RADIUS * 0.56, 0.46, 22, 8, true);
     const netMat = new THREE.MeshStandardMaterial({
-      color: 0xf6f6f2,
-      wireframe: true,
+      map: netTex,
+      alphaTest: 0.12,
       transparent: true,
-      opacity: 0.88,
-      roughness: 0.75,
+      opacity: 0.96,
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
     });
     const netMesh = new THREE.Mesh(netGeo, netMat);
-    netMesh.position.set(HOOP_POS.x, HOOP_POS.z - 0.24, HOOP_POS.y);
-    hoopGroup.add(netMesh);
+    netMesh.position.set(0, -0.24, rimOffsetZ);
+    rimPivot.add(netMesh);
     this.netMesh = netMesh;
     this.netBasePositions = new Float32Array((netGeo.attributes.position as THREE.BufferAttribute).array);
 
+    hoopGroup.add(rimPivot);
     scene.add(hoopGroup);
   }
 
@@ -1437,6 +1464,12 @@ export class CourtStage3D {
         this.renderer.setSize(cw, ch, false);
         this.camera.aspect = cw / ch;
         this.camera.updateProjectionMatrix();
+        if (this.composer) {
+          this.composer.setSize(cw, ch);
+        }
+        if (this.bloomPass) {
+          this.bloomPass.setSize(cw, ch);
+        }
       }
     }
 
@@ -1634,17 +1667,13 @@ export class CourtStage3D {
       }
     }
 
-    // Sideline Referee Arm Signal Animation on Swishes / Dunks
-    if (this.refereeRightArm) {
-      if (this.refereeSignalTimer > 0) {
-        this.refereeSignalTimer = Math.max(0, this.refereeSignalTimer - dt);
-        this.refereeRightArm.rotation.x = lerp(this.refereeRightArm.rotation.x, -2.55, clamp(dt * 12, 0, 1));
-      } else {
-        this.refereeRightArm.rotation.x = lerp(this.refereeRightArm.rotation.x, -0.1, clamp(dt * 7, 0, 1));
-      }
+    // 5. Physical Breakaway Hydraulic Rim Flex & Vertex-Deforming Woven Nylon Net Ripple!
+    if (this.rimPivotGroup) {
+      const rattle = clamp(state.ball.rimRattle, 0, 1.4);
+      const flexAngle = rattle > 0.01 ? (0.14 * rattle + Math.sin(state.time * 38) * 0.085 * rattle) : 0;
+      this.rimPivotGroup.rotation.x = lerp(this.rimPivotGroup.rotation.x, flexAngle, clamp(dt * 24, 0, 1));
     }
 
-    // 5. Vertex-Deforming 3D Elastic Nylon Net Ripple
     if (this.netMesh && this.netBasePositions) {
       const geo = this.netMesh.geometry;
       const posAttr = geo.attributes.position as THREE.BufferAttribute;
@@ -1664,7 +1693,7 @@ export class CourtStage3D {
       posAttr.needsUpdate = true;
     }
 
-    // 6. Animate Twinkling Crowd Camera Flashes, Reactive Celebration LED Rings, Live 3D Spectators & Spotlight Sweep
+    // 6. Animate Twinkling Crowd Camera Flashes, Reactive Celebration LED Rings & Spotlight Sweep
     if (this.flashPoints && this.flashBaseColors && this.flashSeeds) {
       const colAttr = this.flashPoints.geometry.attributes.color as THREE.BufferAttribute;
       const arr = colAttr.array as Float32Array;
@@ -1691,33 +1720,6 @@ export class CourtStage3D {
       }
     }
 
-    // Animate Live 3D Front-Row Spectators (idle subtle sway -> stand & bounce on high excitement!)
-    if (this.fanTorsoMesh && this.fanHeadMesh && this.fanAnchors.length > 0 && !this.reducedMotion) {
-      const excited = clamp((state.crowdExcitement - 0.35) / 0.65, 0, 1);
-      const cheerRate = 5.5 + excited * 7.0;
-      for (let i = 0; i < this.fanAnchors.length; i++) {
-        const a = this.fanAnchors[i];
-        const hop = excited > 0.12
-          ? Math.abs(Math.sin(state.time * cheerRate + a.phase)) * (0.14 + excited * 0.24)
-          : Math.sin(state.time * 1.9 + a.phase) * 0.015;
-        const standLift = excited * 0.14;
-        const sway = Math.sin(state.time * (2.2 + excited * 4.5) + a.phase) * (0.04 + excited * 0.08);
-        this.fanDummy.position.set(a.x, a.y + 0.34 * a.scaleY + standLift + hop, a.z);
-        this.fanDummy.rotation.set(0, a.rotY, sway);
-        this.fanDummy.scale.set(1, a.scaleY, 1);
-        this.fanDummy.updateMatrix();
-        this.fanTorsoMesh.setMatrixAt(i, this.fanDummy.matrix);
-
-        this.fanDummy.position.set(a.x, a.y + 0.67 * a.scaleY + standLift + hop * 1.06, a.z);
-        this.fanDummy.rotation.set(0, a.rotY, 0);
-        this.fanDummy.scale.set(1, 1, 1);
-        this.fanDummy.updateMatrix();
-        this.fanHeadMesh.setMatrixAt(i, this.fanDummy.matrix);
-      }
-      this.fanTorsoMesh.instanceMatrix.needsUpdate = true;
-      this.fanHeadMesh.instanceMatrix.needsUpdate = true;
-    }
-
     for (let i = 0; i < this.spotCones.length; i++) {
       this.spotCones[i].rotation.z = Math.sin(state.time * 0.55 + i * 1.6) * 0.09;
     }
@@ -1731,8 +1733,12 @@ export class CourtStage3D {
     // 9. Dynamic Score! Hero Broadcast Camera Choreography (100% locked while swiping!)
     this.updateDynamicCamera(state, Boolean(extra.isAiming), dt);
 
-    // 10. Render Crisp Photorealistic 3D Frame with Hardware MSAA & ACES Filmic Tone Mapping
-    this.renderer.render(this.scene, this.camera);
+    // 10. Render Crisp Broadcast 3D Frame (Selective UnrealBloom + OutputPass + MSAA on High, direct ACES on Medium/Perf)
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     // 11. Sleek Broadcast 2D HUD Overlay (Subtle Vignette, Compact Player Tags, Swipe Trail, Callouts)
     this.renderHudOverlay(state, dpr);
@@ -1833,14 +1839,29 @@ export class CourtStage3D {
     }
 
     if (aim.kind === 'shot' || aim.kind === 'dunk') {
+      const inGreenNow =
+        aim.kind === 'shot' &&
+        typeof aim.timingPhase === 'number' &&
+        typeof aim.timingSweetStart === 'number' &&
+        typeof aim.timingSweetEnd === 'number' &&
+        aim.timingPhase >= aim.timingSweetStart &&
+        aim.timingPhase <= aim.timingSweetEnd;
       this.targetBeacon.position.set(HOOP_POS.x, HOOP_POS.z + 0.04, HOOP_POS.y);
-      const pulse = 1 + Math.sin(state.time * 10) * 0.14;
+      const baseScale = inGreenNow ? 1.48 : 1.05;
+      const pulse = baseScale + Math.sin(state.time * (inGreenNow ? 18 : 10)) * 0.14;
       this.targetBeacon.scale.set(pulse, pulse, 1);
+      if (inGreenNow) {
+        this.targetBeaconMat.color.setHex(0x4ade80);
+        this.targetBeaconMat.opacity = 0.98;
+      } else {
+        this.targetBeaconMat.opacity = 0.85;
+      }
       this.targetBeacon.visible = true;
     } else if (aim.targetPos) {
       this.targetBeacon.position.set(aim.targetPos.x, 0.04, aim.targetPos.y);
       const pulse = 1 + Math.sin(state.time * 8) * 0.14;
       this.targetBeacon.scale.set(pulse * 1.2, pulse * 1.2, 1);
+      this.targetBeaconMat.opacity = 0.85;
       this.targetBeacon.visible = true;
     } else {
       this.targetBeacon.visible = false;
@@ -2017,25 +2038,41 @@ export class CourtStage3D {
     // 1. Score! Hero finger-drawn curve highlight + NBA 2K Live Shot-Timing Arc Meter + Tactical Badge
     if (state.aim) {
       if (state.aim.drawnStroke && state.aim.drawnStroke.length > 2) {
+        const origin = state.aim.drawnStroke[0];
         ctx.save();
+        // Subtle swipe-origin / pull-back-to-cancel anchor ring
         ctx.beginPath();
-        for (let i = 0; i < state.aim.drawnStroke.length; i++) {
-          const pt = state.aim.drawnStroke[i];
-          if (i === 0) ctx.moveTo(pt.x, pt.y);
-          else ctx.lineTo(pt.x, pt.y);
-        }
-        ctx.shadowColor =
-          state.aim.quality >= 0.72
-            ? 'rgba(39, 201, 109, 0.82)'
-            : state.aim.quality >= 0.45
-              ? 'rgba(230, 179, 37, 0.82)'
-              : 'rgba(229, 77, 66, 0.82)';
-        ctx.shadowBlur = 12;
-        ctx.strokeStyle = 'rgba(248, 245, 239, 0.58)';
-        ctx.lineWidth = 4;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        ctx.arc(origin.x, origin.y, state.aim.kind === 'cancel' ? 24 : 18, 0, Math.PI * 2);
+        ctx.fillStyle = state.aim.kind === 'cancel' ? 'rgba(148, 163, 184, 0.28)' : 'rgba(255, 255, 255, 0.08)';
+        ctx.strokeStyle = state.aim.kind === 'cancel' ? 'rgba(226, 232, 240, 0.85)' : 'rgba(255, 255, 255, 0.34)';
+        ctx.lineWidth = state.aim.kind === 'cancel' ? 2.2 : 1.5;
+        ctx.fill();
         ctx.stroke();
+
+        if (state.aim.kind !== 'cancel') {
+          ctx.beginPath();
+          for (let i = 0; i < state.aim.drawnStroke.length; i++) {
+            const pt = state.aim.drawnStroke[i];
+            if (i === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.shadowColor =
+            state.aim.kind === 'drive'
+              ? 'rgba(56, 189, 248, 0.85)'
+              : state.aim.kind === 'dunk' || state.aim.kind === 'lob'
+                ? 'rgba(255, 159, 28, 0.85)'
+                : state.aim.quality >= 0.72
+                  ? 'rgba(39, 201, 109, 0.82)'
+                  : state.aim.quality >= 0.45
+                    ? 'rgba(230, 179, 37, 0.82)'
+                    : 'rgba(229, 77, 66, 0.82)';
+          ctx.shadowBlur = 12;
+          ctx.strokeStyle = 'rgba(248, 245, 239, 0.64)';
+          ctx.lineWidth = 4;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
@@ -2284,6 +2321,10 @@ export class CourtStage3D {
       tex.dispose();
     }
     this.disposableTextures = [];
+    this.bloomPass?.dispose();
+    this.composer?.dispose();
+    this.composer = null;
+    this.bloomPass = null;
     this.envRenderTarget?.dispose();
     this.renderer?.dispose();
     this.renderer = null;

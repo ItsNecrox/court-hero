@@ -526,4 +526,58 @@ describe('Career RPG & Live Match Simulation (v4 Global + Hometown Club)', () =>
     expect(live.plays.length).toBe(7);
     expect(live.plays[6].quarter).toBe(5);
   });
+
+  it('generates valid ato_inbound and post_up_fade scenarios and exposes them in the coach playbook', async () => {
+    const playsMod = await import('../engine/plays.ts');
+    const v5Mod = await import('../data/v5Data.ts');
+    const career = createNewCareer({
+      name: 'Pau Test',
+      number: 16,
+      position: 'PF',
+      appearance: { skinTone: '#e8b691', hairColor: '#2a1c14', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Barcelona',
+      startStage: 'pro',
+    });
+    const league = getActiveLeague(career);
+    const myTeam = getTeamInCareer(career, career.teamId).team;
+    const oppTeam = league.teams.find((t) => t.id !== myTeam.id) ?? league.teams[0];
+
+    const ato = playsMod.createPlayScenario({
+      index: 1,
+      kind: 'ato_inbound',
+      quarter: 4,
+      gameClockSec: 18,
+      player: career.player,
+      team: myTeam,
+      opponent: oppTeam,
+      league,
+      seed: 42,
+      roster: career.roster,
+    });
+    expect(ato.kind).toBe('ato_inbound');
+    expect(ato.actors.some((a) => a.isHero && !a.hasBall)).toBe(true);
+    expect(ato.actors.some((a) => a.team === 'offense' && !a.isHero && a.hasBall)).toBe(true);
+    expect(ato.actors.some((a) => a.team === 'offense' && a.isScreener)).toBe(true);
+
+    const postUp = playsMod.createPlayScenario({
+      index: 2,
+      kind: 'post_up_fade',
+      quarter: 3,
+      gameClockSec: 95,
+      player: career.player,
+      team: myTeam,
+      opponent: oppTeam,
+      league,
+      seed: 99,
+      roster: career.roster,
+    });
+    expect(postUp.kind).toBe('post_up_fade');
+    expect(postUp.actors.some((a) => a.isHero && a.hasBall)).toBe(true);
+    expect(postUp.actors.filter((a) => a.team === 'defense').length).toBe(3);
+
+    const playbookKinds = v5Mod.COACH_PLAYBOOK_OPTIONS.map((o) => o.kind);
+    expect(playbookKinds).toContain('ato_inbound');
+    expect(playbookKinds).toContain('post_up_fade');
+  });
 });

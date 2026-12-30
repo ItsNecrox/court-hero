@@ -387,6 +387,7 @@ export function renderMatchView(
     null;
   let pumpFakeUsedThisPlay = false;
   let pumpFakeBonusActive = false;
+  let catchAndShootTimer = 0;
   let coachTimeoutUsed = false;
 
   const hasBadge = (id: CareerState['player']['badges'][number]) => career.player.badges.includes(id);
@@ -662,6 +663,7 @@ export function renderMatchView(
     dunkState = null;
     pumpFakeUsedThisPlay = false;
     pumpFakeBonusActive = false;
+    catchAndShootTimer = 0;
     defenseProgress = 0;
     defenseTriggered = false;
     dragging = false;
@@ -1020,7 +1022,12 @@ export function renderMatchView(
         pointerScreen.y >= rimScreen.y - 46 &&
         Math.abs(holder.pos.x) > 1.15;
 
-      const bonusBoost = (pumpFakeBonusActive ? 0.18 : 0) + (ankleBreakerBonus ? 0.18 : 0) + (isFloater ? 0.12 : 0);
+      const isCatchAndShoot = activePlay.kind !== 'free_throw' && catchAndShootTimer > 0;
+      const bonusBoost =
+        (pumpFakeBonusActive ? 0.18 : 0) +
+        (ankleBreakerBonus ? 0.18 : 0) +
+        (isCatchAndShoot ? 0.14 : 0) +
+        (isFloater ? 0.12 : 0);
       const contestPenalty =
         pumpFakeBonusActive || ankleBreakerBonus
           ? 0.01
@@ -1036,7 +1043,7 @@ export function renderMatchView(
                 : 0.09
               : 0;
 
-      // Dual-Mode Shooting: Quick Score! Hero Swipe (<0.30s) OR NBA 2K Hold-to-Green Meter!
+      // Dual-Mode Shooting: Quick Score! Hero Swipe (<0.16s) OR NBA 2K Hold-to-Green Meter!
       const shooterSkill = holder.isHero
         ? is3
           ? career.player.skills.threePoint
@@ -1098,13 +1105,15 @@ export function renderMatchView(
         ? '¡ROMPETOBILLOS · LIBRE!'
         : pumpFakeBonusActive
           ? '¡FINTA · SIN DEFENSA!'
-          : isFloater
-            ? 'POR ENCIMA DEL PÍVOT'
-            : nearestDef < 1.45
-              ? 'PUNTEADO'
-              : nearestDef < 2.2
-                ? 'SEMI-ABIERTO'
-                : 'LIBRE';
+          : isCatchAndShoot
+            ? '⚡ CATCH & SHOOT (+14%)'
+            : isFloater
+              ? 'POR ENCIMA DEL PÍVOT'
+              : nearestDef < 1.45
+                ? 'PUNTEADO'
+                : nearestDef < 2.2
+                  ? 'SEMI-ABIERTO'
+                  : 'LIBRE';
 
       const subLabel = showMeterNow
         ? inGreen
@@ -1243,6 +1252,7 @@ export function renderMatchView(
 
     if (selected.kind === 'drive' && selected.targetPos) {
       dribblesUsed += 1;
+      catchAndShootTimer = 0;
       driveQueue = selected.drivePath && selected.drivePath.length > 0 ? [...selected.drivePath] : [{ ...selected.targetPos }];
       driveTarget = driveQueue.shift() ?? { ...selected.targetPos };
       holder.pose = 'dribble';
@@ -1538,12 +1548,14 @@ export function renderMatchView(
       );
 
       // Quick Score! Hero Swipe rewards clean aim without punishing for not holding the meter!
+      const isCatchAndShoot = !lastShotWasFreeThrow && catchAndShootTimer > 0;
+      const catchAndShootMult = isCatchAndShoot ? 0.72 : 1.0;
       const timingSpread = inGreenRelease
         ? 0.20
         : usedHoldMeter
           ? clamp((0.74 + timingError * 1.35) * diffMod.greenOrMissPenalty, 0.68, 1.85)
           : clamp(0.66 * diffMod.spreadScale, 0.55, 0.95);
-      const totalSpread = (skillVariance + contestNoise + fatigueFactor) * timingSpread;
+      const totalSpread = (skillVariance + contestNoise + fatigueFactor) * timingSpread * catchAndShootMult;
 
       const jitterX = (Math.random() * 2 - 1) * totalSpread;
       const jitterY = (Math.random() * 2 - 1) * totalSpread * 0.78;
@@ -1568,13 +1580,22 @@ export function renderMatchView(
       holder.poseTimer = 0.72;
       holder.vz = lastShotWasFreeThrow ? 0.85 : 3.05;
       ankleBreakerBonus = false;
+      catchAndShootTimer = 0;
       lastShotWasGreen = inGreenRelease;
 
       if (inGreenRelease) {
         audio.greenRelease();
         triggerHaptic(18);
         stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'green');
-        triggerCallout('¡RELEASE VERDE!', 'Timing perfecto · Máxima precisión', '#27c96d');
+        triggerCallout(
+          isCatchAndShoot ? '⚡ ¡CATCH & SHOOT VERDE!' : '¡RELEASE VERDE!',
+          isCatchAndShoot ? 'Recepción y tiro letal · Precisión máxima' : 'Timing perfecto · Máxima precisión',
+          '#27c96d',
+        );
+      } else if (isCatchAndShoot) {
+        audio.greenRelease();
+        stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'green');
+        triggerCallout('⚡ ¡CATCH & SHOOT!', 'Tiro inmediato tras pase (+precisión)', '#4ade80');
       } else if (selected.isFloater) {
         stage.setShotTrailAccent(match.onFireStreak >= 2 ? 'fire' : 'normal');
         triggerCallout('¡BOMBA · FLOATER!', 'Parábola alta sobre la defensa interior', '#38bdf8');
@@ -2123,6 +2144,9 @@ export function renderMatchView(
     const holder = activePlay.actors.find((a) => a.id === ball.holderId) ?? null;
     if (screenHitCooldown > 0) screenHitCooldown = Math.max(0, screenHitCooldown - dt);
     if (squeakCooldown > 0) squeakCooldown = Math.max(0, squeakCooldown - realDt);
+    if (catchAndShootTimer > 0 && !dragging) {
+      catchAndShootTimer = Math.max(0, catchAndShootTimer - dt);
+    }
 
     // Snapshot previous positions to compute authentic court velocities for Rocketbox running/stride animations
     const prevPositions = new Map<string, Vec2>();
@@ -2141,6 +2165,7 @@ export function renderMatchView(
       if (kbX !== 0 || kbY !== 0) {
         driveTarget = null;
         driveQueue = [];
+        catchAndShootTimer = 0;
         const len = Math.hypot(kbX, kbY);
         const step = holder.speed * 1.28 * dt;
         holder.pos.x = clamp(holder.pos.x + (kbX / len) * step, -6.8, 6.8);
@@ -2383,6 +2408,7 @@ export function renderMatchView(
           ball.mode = 'held';
           ball.holderId = receiver.id;
           ball.targetActorId = null;
+          catchAndShootTimer = 1.15;
           audio.bounce(0.5);
         }
       }

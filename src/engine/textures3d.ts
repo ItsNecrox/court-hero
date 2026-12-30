@@ -1218,6 +1218,76 @@ export function createScorersTableTexture(homeColor: string, homeShort: string, 
   return tex;
 }
 
+/**
+ * Generates a realistic alpha-mapped woven diamond-mesh nylon basketball net texture
+ * with braided cord thickness and subtle cord knots (replaces bare wireframe geometry!).
+ */
+export function createWovenNetTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const cols = 12;
+  const rows = 5;
+  const cellW = w / cols;
+  const cellH = h / rows;
+
+  // Top rim attachment loops
+  ctx.strokeStyle = 'rgba(248, 248, 244, 0.96)';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, 5);
+  ctx.lineTo(w, 5);
+  ctx.stroke();
+
+  // Diagonal braided nylon diamonds
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.strokeStyle = pass === 0 ? 'rgba(20, 24, 32, 0.35)' : 'rgba(248, 248, 242, 0.96)';
+    ctx.lineWidth = pass === 0 ? 8.5 : 5.2;
+    ctx.beginPath();
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * cellH + 4;
+      const y1 = (r + 1) * cellH;
+      const yMid = (y0 + y1) * 0.5;
+      for (let col = -1; col <= cols; col++) {
+        const xLeft = col * cellW;
+        const xMid = xLeft + cellW * 0.5;
+        const xRight = xLeft + cellW;
+        ctx.moveTo(xMid, y0);
+        ctx.lineTo(xRight, yMid);
+        ctx.lineTo(xMid, y1);
+        ctx.lineTo(xLeft, yMid);
+        ctx.closePath();
+      }
+    }
+    ctx.stroke();
+  }
+
+  // Braided cord knots at diamond intersections
+  ctx.fillStyle = '#ffffff';
+  for (let r = 0; r <= rows; r++) {
+    const y = r * cellH + (r === 0 ? 5 : 0);
+    for (let col = 0; col <= cols; col++) {
+      const x = col * cellW + (r % 2 === 0 ? cellW * 0.5 : 0);
+      ctx.beginPath();
+      ctx.arc(x % w, y, 4.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function isHexLight(hex: string): boolean {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return false;

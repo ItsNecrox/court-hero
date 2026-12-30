@@ -549,6 +549,8 @@ export type PlayKind =
   | 'corner_three'
   | 'spain_swing'
   | 'iso_drive'
+  | 'ato_inbound'
+  | 'post_up_fade'
   | 'clutch_buzzer'
   | 'free_throw'
   | 'defense_stop';

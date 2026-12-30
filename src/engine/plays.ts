@@ -91,11 +91,11 @@ export function buildMatchPlayPlan(
 ): PlayScenario[] {
   const pos = player.position;
   const positionPools: Record<PlayerProfile['position'], PlayKind[]> = {
-    PG: ['pick_and_roll', 'give_and_go', 'spain_swing', 'fast_break', 'alley_oop', 'defense_stop', 'corner_three'],
-    SG: ['corner_three', 'give_and_go', 'spain_swing', 'fast_break', 'iso_drive', 'defense_stop', 'free_throw'],
-    SF: ['fast_break', 'give_and_go', 'alley_oop', 'iso_drive', 'defense_stop', 'spain_swing', 'corner_three'],
-    PF: ['pick_and_roll', 'alley_oop', 'give_and_go', 'defense_stop', 'free_throw', 'fast_break', 'iso_drive'],
-    C: ['alley_oop', 'pick_and_roll', 'defense_stop', 'give_and_go', 'free_throw', 'fast_break', 'iso_drive'],
+    PG: ['pick_and_roll', 'ato_inbound', 'give_and_go', 'spain_swing', 'fast_break', 'alley_oop', 'defense_stop', 'corner_three'],
+    SG: ['corner_three', 'ato_inbound', 'give_and_go', 'spain_swing', 'fast_break', 'iso_drive', 'defense_stop', 'free_throw'],
+    SF: ['fast_break', 'post_up_fade', 'ato_inbound', 'give_and_go', 'alley_oop', 'iso_drive', 'defense_stop', 'corner_three'],
+    PF: ['post_up_fade', 'pick_and_roll', 'alley_oop', 'give_and_go', 'defense_stop', 'free_throw', 'fast_break', 'iso_drive'],
+    C: ['post_up_fade', 'alley_oop', 'pick_and_roll', 'defense_stop', 'give_and_go', 'free_throw', 'fast_break', 'iso_drive'],
   };
 
   const baseOrder = positionPools[pos];
@@ -460,6 +460,85 @@ export function createPlayScenario(params: {
         bonusObjective: {
           id: 'obj_swish',
           description: 'Canasta limpia sin tocar aro (Swish) o Mate',
+          checkType: 'swish',
+          achieved: false,
+        },
+      };
+    }
+
+    case 'ato_inbound': {
+      // Authentic After-Timeout (ATO) Baseline Inbound: pin-down screen frees Hero for a Catch & Shoot 3 or screener slip!
+      const heroCurl = makeHero(0.45 * side, 2.95, false, 'run');
+      heroCurl.targetPos = { x: 4.35 * side, y: 6.85 };
+      heroCurl.cutDelay = 0.06;
+
+      const inbounder = makeMate(1, -3.15 * side, 1.45, -2.95 * side, 2.25, true);
+      inbounder.pose = 'dribble';
+
+      const screener = makeMate(2, 1.75 * side, 4.75, 1.75 * side, 4.75, false);
+      screener.isScreener = true;
+      screener.pose = 'screen';
+      screener.cutDelay = 2.0;
+      screener.secondaryTarget = { x: 0.7 * side, y: 2.35 };
+
+      const actors: CourtActor[] = [
+        heroCurl,
+        inbounder,
+        screener,
+        makeDef(1, 0.9 * side, 3.65, 2.35 * side, 5.6),
+        makeDef(2, 1.55 * side, 3.3, 1.1 * side, 2.9),
+        makeDef(3, -1.8 * side, 3.1, -1.2 * side, 2.8),
+      ];
+      return {
+        id: `play_${index}_ato`,
+        kind,
+        title: 'Saque de Fondo · Pizarra ATO',
+        subtitle: 'Bloqueo indirecto + Catch & Shoot',
+        instruction: `Saca rápido hacia ${player.name} saliendo del bloqueo de ${screener.name} para activar ⚡ Catch & Shoot, o dobla al corte interior.`,
+        quarter,
+        gameClockSec,
+        shotClockSec: 9,
+        actors,
+        maxPasses: 3,
+        passesMade: 0,
+        pointsValue: 3,
+        isClutch: quarter >= 4,
+        bonusObjective: {
+          id: 'obj_ato_three',
+          description: 'Anota un triple limpio tras salir del bloqueo',
+          checkType: 'three_pt',
+          achieved: false,
+        },
+      };
+    }
+
+    case 'post_up_fade': {
+      // Classic Low-Post isolation: Hero works the low block with weak-side corner spacer & high-post outlet!
+      const actors: CourtActor[] = [
+        makeHero(3.35 * side, 3.85, true, 'dribble', 1.2 * side, 2.2),
+        makeMate(1, -6.1 * side, 2.85, -6.45 * side, 2.35),
+        makeMate(2, -1.85 * side, 7.25, -1.1 * side, 6.2),
+        makeDef(1, 2.35 * side, 3.15, 2.15 * side, 2.95),
+        makeDef(2, -0.65 * side, 3.45, 0.65 * side, 2.95),
+        makeDef(3, -3.9 * side, 4.9, -4.7 * side, 3.8),
+      ];
+      return {
+        id: `play_${index}_post`,
+        kind,
+        title: 'Poste Bajo · Gancho / Fadeaway',
+        subtitle: 'Domina la pintura o dobla fuera',
+        instruction: `Recibes en el poste bajo. Usa finta [F] + fadeaway con curva o tiro a tablero, gira hacia el mate, o asiste a ${actors[1].name} en la esquina.`,
+        quarter,
+        gameClockSec,
+        shotClockSec: 11,
+        actors,
+        maxPasses: 3,
+        passesMade: 0,
+        pointsValue: 2,
+        isClutch: false,
+        bonusObjective: {
+          id: 'obj_post_swish',
+          description: 'Canasta limpia (Swish / Fadeaway) o Mate en la pintura',
           checkType: 'swish',
           achieved: false,
         },

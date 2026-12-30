@@ -124,6 +124,18 @@ export const COACH_PLAYBOOK_OPTIONS: CoachPlayOption[] = [
     tag: 'Finta [F] + ataque al aro',
     desc: 'Todos abiertos en las esquinas. Usa una finta de tiro para hacer saltar al rival o penetra.',
   },
+  {
+    kind: 'ato_inbound',
+    name: 'Saque de Fondo · Pizarra ATO',
+    tag: 'Bloqueo indirecto + Catch & Shoot',
+    desc: 'Saque tras tiempo muerto: sal del bloqueo indirecto en el codo para recibir y tirar al instante.',
+  },
+  {
+    kind: 'post_up_fade',
+    name: 'Poste Bajo · Gancho / Fadeaway',
+    tag: 'Tiro a tablero o pase a esquina',
+    desc: 'Recibes en el poste bajo. Usa finta + fadeaway con curva, gira al mate o dobla a la esquina si llega ayuda.',
+  },
 ];
 
 export function buildPressConferencePrompt(params: {
