@@ -220,11 +220,11 @@ describe('Score! Hero Swipe Gesture Engine', () => {
     expect(isCancelZone({ pointer: { x: 420, y: 350 }, strokeStart: { x: 300, y: 500 }, maxReachedDistPx: 192 })).toBe(false);
   });
 
-  it('supports dual-mode shooting: quick Score! Hero swipe (<0.30s) and smooth Hold-to-Green meter', () => {
-    const quick = computeShotTimingPhase(0.18);
+  it('supports dual-mode shooting: quick Score! Hero swipe (<0.16s) and smooth Hold-to-Green meter', () => {
+    const quick = computeShotTimingPhase(0.10);
     expect(quick.holdMeterActive).toBe(false);
 
-    const holdMid = computeShotTimingPhase(0.30 + 0.72 / 0.94);
+    const holdMid = computeShotTimingPhase(0.16 + 0.72 / 0.94);
     expect(holdMid.holdMeterActive).toBe(true);
     expect(holdMid.phase).toBeGreaterThan(0.65);
     expect(holdMid.phase).toBeLessThan(0.8);

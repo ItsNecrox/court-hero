@@ -196,7 +196,7 @@ export function computeShotTimingPhase(rimHoldElapsedSec: number): {
   holdMeterActive: boolean;
   phase: number;
 } {
-  const QUICK_SWIPE_GRACE = 0.30;
+  const QUICK_SWIPE_GRACE = 0.16;
   if (rimHoldElapsedSec < QUICK_SWIPE_GRACE) {
     return { holdMeterActive: false, phase: 0 };
   }
