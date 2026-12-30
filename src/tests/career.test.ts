@@ -580,4 +580,54 @@ describe('Career RPG & Live Match Simulation (v4 Global + Hometown Club)', () =>
     expect(playbookKinds).toContain('ato_inbound');
     expect(playbookKinds).toContain('post_up_fade');
   });
+
+  it('tracks v9 Living World Hot Zones, Record Book, Dynamic Duos, Jersey Swaps, and deterministic Daily Challenge', async () => {
+    const lw = await import('../sim/livingWorld.ts');
+    const career = createNewCareer({
+      name: 'Luka NextGen',
+      number: 77,
+      position: 'PG',
+      appearance: { skinTone: '#e8b691', hairColor: '#2a1c14', headbandColor: null, shoeColor: '#fff' },
+      countryId: 'es',
+      hometown: 'Madrid',
+      startStage: 'pro',
+    });
+    lw.ensureLivingWorldState(career);
+    expect(career.shotStyle).toBe('classic');
+    expect(career.recordBook?.singleGamePoints.value).toBe(38);
+
+    // Hot Zones: 3/3 in top of the key -> hot!
+    career.shotChart.push(
+      { x: 0.2, y: 8.6, made: true, isThree: true, swish: true },
+      { x: -0.4, y: 8.5, made: true, isThree: true, swish: false },
+      { x: 0.1, y: 8.8, made: true, isThree: true, swish: true },
+    );
+    const zones = lw.computeHotZones(career.shotChart);
+    expect(zones.find((z) => z.id === 'top_key')?.isHot).toBe(true);
+    expect(lw.isPointInHotZone(career.shotChart, { x: 0, y: 8.7 })).toBe(true);
+
+    // Break league record + grow Dynamic Duo + collect Jersey Swap
+    career.duoChemistry![career.roster[0].id] = 60;
+    const headlines = lw.updateLivingWorldAfterMatch(
+      career,
+      { points: 44, threeMade: 9, assists: 12 },
+      'Nikola Rival',
+      'Belgrado Black',
+      '#18181b',
+    );
+    expect(headlines.length).toBeGreaterThanOrEqual(4);
+    expect(career.recordBook!.singleGamePoints.value).toBe(44);
+    expect(career.recordBook!.singleGameThrees.value).toBe(9);
+    expect(career.recordBook!.singleGameAssists.value).toBe(12);
+    expect(career.jerseySwaps!.some((j) => j.playerName === 'Nikola Rival')).toBe(true);
+    expect(lw.getActiveDynamicDuo(career)?.mateName).toBe(career.roster[0].name);
+
+    // Deterministic Daily Clutch Challenge for same date
+    const d1 = lw.getDailyClutchChallenge(new Date('2026-12-30T09:00:00Z'));
+    const d2 = lw.getDailyClutchChallenge(new Date('2026-12-30T21:30:00Z'));
+    expect(d1.dateKey).toBe(d2.dateKey);
+    expect(d1.title).toBe(d2.title);
+    expect(d1.rewardCash).toBeGreaterThan(1000);
+  });
 });
+

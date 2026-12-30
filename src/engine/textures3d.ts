@@ -117,20 +117,25 @@ export function createCourtTextures(params: {
     const scaleX = size / (maxX - minX);
     const scaleZ = size / (maxZ - minZ);
 
-    // Outer court apron in deep architectural charcoal or home club color
-    ctx.fillStyle = params.arenaStyle === 'neighborhood' ? '#252c36' : params.homeColor;
+    // Outer court apron in deep architectural charcoal, streetball concrete, or home club color
+    const isStreet = params.arenaStyle === 'streetball';
+    ctx.fillStyle = isStreet ? '#1e293b' : params.arenaStyle === 'neighborhood' ? '#252c36' : params.homeColor;
     ctx.fillRect(0, 0, size, size);
-    ctx.fillStyle = 'rgba(8, 11, 18, 0.56)';
+    ctx.fillStyle = isStreet ? 'rgba(15, 23, 42, 0.35)' : 'rgba(8, 11, 18, 0.56)';
     ctx.fillRect(0, 0, size, size);
 
     // Subtle courtside baseline typography on the dark apron
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillStyle = isStreet ? 'rgba(251, 191, 36, 0.28)' : 'rgba(255, 255, 255, 0.16)';
     ctx.font = '800 54px "Barlow Condensed", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      params.arenaStyle === 'nba' ? 'WORLD PRO BASKETBALL' : `${params.homeShort} · COURT HERO`,
+      isStreet
+        ? 'RUCKER SUNSET · STREETBALL 3V3'
+        : params.arenaStyle === 'nba'
+          ? 'WORLD PRO BASKETBALL'
+          : `${params.homeShort} · COURT HERO`,
       toU(0),
       toV(-0.78),
     );
@@ -147,7 +152,21 @@ export function createCourtTextures(params: {
     ctx.rect(cx0, cy0, cw, ch);
     ctx.clip();
 
-    if (woodImg) {
+    if (isStreet) {
+      // Weathered urban asphalt surface matching backcourt streetball palette (#334155)
+      const streetGrad = ctx.createLinearGradient(cx0, cy0, cx0, cy0 + ch);
+      streetGrad.addColorStop(0, '#37465b');
+      streetGrad.addColorStop(0.5, '#334155');
+      streetGrad.addColorStop(1, '#2d3b4e');
+      ctx.fillStyle = streetGrad;
+      ctx.fillRect(cx0, cy0, cw, ch);
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(0,0,0,0.048)';
+        const gx = cx0 + ((i * 197) % Math.max(1, Math.floor(cw)));
+        const gy = cy0 + ((i * 313) % Math.max(1, Math.floor(ch)));
+        ctx.fillRect(gx, gy, 24, 18);
+      }
+    } else if (woodImg) {
       // Tile the real photographic maple hardwood cleanly (3x3 tiles for authentic narrow pro boards)
       const tileW = cw / 3;
       const tileH = ch / 3;
@@ -191,24 +210,32 @@ export function createCourtTextures(params: {
       }
     }
 
-    // Painted 3-second key with realistic translucent wood stain so real maple planks gleam through!
+    // Painted 3-second key with realistic translucent wood stain (or bold outdoor streetball paint!)
     const kx0 = toU(-2.45);
     const ky0 = toV(0);
     const kw = toU(2.45) - kx0;
     const kh = toV(5.8) - ky0;
 
-    ctx.save();
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = params.homeColor;
-    ctx.globalAlpha = 0.58;
-    ctx.fillRect(kx0, ky0, kw, kh);
-    ctx.restore();
+    if (isStreet) {
+      ctx.save();
+      ctx.fillStyle = params.homeColor;
+      ctx.globalAlpha = 0.82;
+      ctx.fillRect(kx0, ky0, kw, kh);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = params.homeColor;
+      ctx.globalAlpha = 0.58;
+      ctx.fillRect(kx0, ky0, kw, kh);
+      ctx.restore();
 
-    ctx.save();
-    ctx.fillStyle = params.homeColor;
-    ctx.globalAlpha = 0.36;
-    ctx.fillRect(kx0, ky0, kw, kh);
-    ctx.restore();
+      ctx.save();
+      ctx.fillStyle = params.homeColor;
+      ctx.globalAlpha = 0.36;
+      ctx.fillRect(kx0, ky0, kw, kh);
+      ctx.restore();
+    }
 
     // Subtle darker paint border inside key + sneaker scuff marks for lived-in authenticity
     ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
@@ -310,20 +337,25 @@ export function createCourtTextures(params: {
   const ry0 = rToV(0);
   const rw = rToU(7.5) - rx0;
   const rh = rToV(14.5) - ry0;
-  rctx.fillStyle = '#3c3c3c'; // glossy varnished maple
-  rctx.fillRect(rx0, ry0, rw, rh);
+  if (params.arenaStyle === 'streetball') {
+    rctx.fillStyle = '#c4c4c4'; // matte outdoor urban asphalt
+    rctx.fillRect(rx0, ry0, rw, rh);
+  } else {
+    rctx.fillStyle = '#3c3c3c'; // glossy varnished maple
+    rctx.fillRect(rx0, ry0, rw, rh);
 
-  const bCols = 64;
-  const bPlankW = rw / bCols;
-  for (let c = 0; c < bCols; c++) {
-    const px = rx0 + c * bPlankW;
-    const hVal = Math.sin(c * 23.17) * 0.5 + 0.5;
-    const rShade = Math.round(44 + hVal * 26);
-    rctx.fillStyle = `rgb(${rShade},${rShade},${rShade})`;
-    rctx.fillRect(px, ry0, bPlankW, rh);
+    const bCols = 64;
+    const bPlankW = rw / bCols;
+    for (let c = 0; c < bCols; c++) {
+      const px = rx0 + c * bPlankW;
+      const hVal = Math.sin(c * 23.17) * 0.5 + 0.5;
+      const rShade = Math.round(44 + hVal * 26);
+      rctx.fillStyle = `rgb(${rShade},${rShade},${rShade})`;
+      rctx.fillRect(px, ry0, bPlankW, rh);
 
-    bctx.fillStyle = '#686868';
-    bctx.fillRect(px, ry0, 1.2, rh);
+      bctx.fillStyle = '#686868';
+      bctx.fillRect(px, ry0, 1.2, rh);
+    }
   }
 
   paintCourt(cachedHardwoodImg);
@@ -341,7 +373,7 @@ export function createCourtTextures(params: {
   bumpMap.anisotropy = 4;
   bumpMap.needsUpdate = true;
 
-  if (!cachedHardwoodImg) {
+  if (!cachedHardwoodImg && params.arenaStyle !== 'streetball') {
     ensureHardwoodImage((img) => {
       paintCourt(img);
       map.needsUpdate = true;

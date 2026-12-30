@@ -229,5 +229,89 @@ describe('Score! Hero Swipe Gesture Engine', () => {
     expect(holdMid.phase).toBeGreaterThan(0.65);
     expect(holdMid.phase).toBeLessThan(0.8);
   });
+
+  it('detects NBA 2K Rhythm/Tempo pull-back & push-up strokes while rejecting straight flicks', async () => {
+    const { detectRhythmTempoShot } = await import('../engine/gesture.ts');
+    const straight = detectRhythmTempoShot([
+      { x: 400, y: 520 },
+      { x: 402, y: 470 },
+      { x: 404, y: 410 },
+      { x: 405, y: 340 },
+      { x: 406, y: 270 },
+    ]);
+    expect(straight.isRhythmShot).toBe(false);
+
+    const rhythm = detectRhythmTempoShot([
+      { x: 400, y: 480 },
+      { x: 400, y: 520 },
+      { x: 402, y: 550 }, // pull back down (+70px)
+      { x: 403, y: 460 },
+      { x: 404, y: 340 }, // smooth push up toward rim
+    ]);
+    expect(rhythm.isRhythmShot).toBe(true);
+    expect(rhythm.tempoQuality).toBeGreaterThan(0.5);
+  });
 });
+
+describe('v9 Next-Gen Collision Solver & Slow-Mo Replay Buffer', () => {
+  const makeTestActor = (
+    id: string,
+    x: number,
+    y: number,
+    overrides: Partial<import('../types/game.ts').CourtActor> = {},
+  ): import('../types/game.ts').CourtActor => ({
+    id,
+    name: id,
+    number: 23,
+    team: 'offense',
+    isHero: id === 'hero',
+    pos: { x, y },
+    vel: { x: 0, y: 0 },
+    targetPos: { x, y },
+    z: 0,
+    vz: 0,
+    facing: 0,
+    hasBall: false,
+    pose: 'idle',
+    poseTimer: 0,
+    skinTone: '#e0a97f',
+    hairColor: '#111',
+    headbandColor: null,
+    jerseyColor: '#e85d22',
+    accentColor: '#fff',
+    speed: 4.5,
+    cutDelay: 0,
+    skillRating: 75,
+    ...overrides,
+  });
+
+  it('separates overlapping players physically while respecting heavy screener mass', async () => {
+    const { resolvePlayerCollisions } = await import('../engine/physics.ts');
+    const screener = makeTestActor('scr', 0, 5, { isScreener: true, pose: 'screen', team: 'offense' });
+    const defender = makeTestActor('def', 0.25, 5, { team: 'defense' });
+    resolvePlayerCollisions([screener, defender]);
+    const sep = Math.hypot(defender.pos.x - screener.pos.x, defender.pos.y - screener.pos.y);
+    expect(sep).toBeGreaterThanOrEqual(0.67);
+    // Heavy screener moves less than light defender
+    expect(Math.abs(screener.pos.x - 0)).toBeLessThan(Math.abs(defender.pos.x - 0.25));
+  });
+
+  it('records 30Hz snapshots and interpolates slow-motion replay frames accurately', async () => {
+    const { ReplayRecorder, applyReplayFrame } = await import('../engine/replay.ts');
+    const rec = new ReplayRecorder(5);
+    const actor = makeTestActor('hero', 0, 6, { hasBall: true, vel: { x: 0.2, y: 0 } });
+    const ball = createInitialBall('hero', { x: 0, y: 6, z: 1.0 });
+    for (let i = 0; i < 10; i++) {
+      actor.pos.x = i * 0.2;
+      ball.pos.z = 1.0 + i * 0.1;
+      rec.record(1 / 30, i / 30, [actor], ball);
+    }
+    const clip = rec.getClip(2);
+    expect(clip.length).toBeGreaterThanOrEqual(8);
+    applyReplayFrame(clip, 0.5, [actor], ball);
+    expect(actor.pos.x).toBeGreaterThan(0.5);
+    expect(actor.pos.x).toBeLessThan(1.4);
+  });
+});
+
 

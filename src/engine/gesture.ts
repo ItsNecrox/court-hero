@@ -208,3 +208,36 @@ export function computeShotTimingPhase(rimHoldElapsedSec: number): {
     phase: cyc <= 1 ? cyc : 2 - cyc,
   };
 }
+
+/**
+ * Detects NBA 2K25/26-inspired Rhythm / Tempo Shooting on swipe:
+ * Pulling down briefly to load the jumper (>= 24px downward dip) then pushing smoothly upward
+ * toward the hoop (>= 58px upward rise) awards a Rhythm Tempo boost without breaking quick swipes!
+ */
+export function detectRhythmTempoShot(points: Vec2[]): { isRhythmShot: boolean; tempoQuality: number } {
+  if (points.length < 5) return { isRhythmShot: false, tempoQuality: 0 };
+  const start = points[0];
+  let deepestY = start.y;
+  let deepestIdx = 0;
+
+  for (let i = 1; i < points.length - 1; i++) {
+    if (points[i].y > deepestY) {
+      deepestY = points[i].y;
+      deepestIdx = i;
+    }
+  }
+
+  const end = points[points.length - 1];
+  const pullBackPx = deepestY - start.y;
+  const pushUpPx = deepestY - end.y;
+  if (deepestIdx >= 1 && deepestIdx <= points.length - 3 && pullBackPx >= 24 && pushUpPx >= 58) {
+    // Straight upward alignment on the push phase rewards higher tempo quality!
+    const lateralDrift = Math.abs(end.x - points[deepestIdx].x);
+    const straightness = clamp(1 - lateralDrift / Math.max(90, pushUpPx * 1.15), 0.35, 1.0);
+    return {
+      isRhythmShot: true,
+      tempoQuality: clamp(0.62 + straightness * 0.38, 0.62, 1.0),
+    };
+  }
+  return { isRhythmShot: false, tempoQuality: 0 };
+}

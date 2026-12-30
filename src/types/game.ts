@@ -326,7 +326,7 @@ export interface PlayerProfile {
 }
 
 export type CareerStage = 'youth' | 'pro' | 'retired';
-export type ArenaStyle = 'neighborhood' | 'european' | 'nba';
+export type ArenaStyle = 'neighborhood' | 'european' | 'nba' | 'streetball';
 export type FamilyStage = 'single' | 'dating' | 'engaged' | 'family';
 export type HousingTier = 'shared_flat' | 'city_penthouse' | 'luxury_villa';
 export type RehabPlan = 'rest' | 'intensive' | 'infiltration';
@@ -537,6 +537,24 @@ export interface CareerState {
     sleeveColor: string | null;
     headbandColor: string | null;
   };
+  /* ====== v9 Next-Gen Living World, Signature Form & Extra Modes ====== */
+  shotStyle?: 'classic' | 'quick_curry' | 'high_durant' | 'fade_dirk';
+  matchFormat?: 'score_hero_chain' | 'full_5v5';
+  duoChemistry?: Record<string, number>;
+  jerseySwaps?: Array<{
+    playerName: string;
+    teamName: string;
+    teamColor: string;
+    number: number;
+    season: number;
+  }>;
+  recordBook?: {
+    singleGamePoints: { value: number; holder: string; season: number };
+    singleGameThrees: { value: number; holder: string; season: number };
+    singleGameAssists: { value: number; holder: string; season: number };
+  };
+  streetballWins?: number;
+  dunkContestTrophies?: number;
 }
 
 /* ====== On-Court 2.5D Tactical Play Types ====== */
@@ -591,6 +609,8 @@ export interface CourtActor {
   shoeAccent?: string;
   sleeveColor?: string | null;
   isScreener?: boolean;
+  position?: Position;
+  shotStyle?: 'classic' | 'quick_curry' | 'high_durant' | 'fade_dirk';
   speed: number;
   cutDelay: number;
   skillRating: number;

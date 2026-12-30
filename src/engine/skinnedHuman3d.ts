@@ -458,10 +458,28 @@ export function createSkinnedPlayerInstance(actor: CourtActor): SkinnedPlayerIns
   if (!cachedAssets) return null;
 
   const clone = SkeletonUtils.clone(cachedAssets.baseScene);
-  // Scale 1.81m Rocketbox athlete to ~1.92m–2.10m pro basketball proportions with authentic body diversity!
+  // Authentic NBA/FIBA physical morphology by position: compact PG (~1.85m) to towering Center (~2.17m)!
   const seed = actor.number * 13 + actor.name.length * 7;
-  const heightScale = actor.isHero ? 1.09 : 1.05 + ((seed % 5) - 2) * 0.024;
-  const buildWidth = actor.isHero ? 1.02 : 0.96 + ((seed % 4) * 0.035);
+  const posScaleMap: Record<string, [number, number]> = {
+    PG: [1.02, 0.94],
+    SG: [1.07, 0.98],
+    SF: [1.11, 1.03],
+    PF: [1.15, 1.08],
+    C: [1.20, 1.13],
+  };
+  let heightScale: number;
+  let buildWidth: number;
+  if (actor.id === '__referee__') {
+    heightScale = 0.98;
+    buildWidth = 0.96;
+  } else if (actor.position && posScaleMap[actor.position]) {
+    const [h, w] = posScaleMap[actor.position];
+    heightScale = h + ((seed % 3) - 1) * 0.012;
+    buildWidth = w + ((seed % 3) - 1) * 0.018;
+  } else {
+    heightScale = actor.isHero ? 1.09 : 1.05 + ((seed % 5) - 2) * 0.028;
+    buildWidth = actor.isHero ? 1.02 : 0.96 + (seed % 4) * 0.038;
+  }
   clone.scale.set(heightScale * buildWidth, heightScale, heightScale * buildWidth);
 
   const materials: THREE.MeshStandardMaterial[] = [];
@@ -712,10 +730,12 @@ export function updateSkinnedPlayerAnimation(
       applyCharAxisDelta(inst.model, b.rCalf, 1, 0, 0, 0.28 * driving * w);
     }
 
-    // Active dribbling right arm pumping in rhythm with floor bounce
-    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (-0.58 + bounce) * w);
+    // Active dribbling right arm + wrist analytical IK pumping in exact rhythm with the floor bounce
+    const wristPush = Math.cos(inst.animTime * freq) * 0.36 * w;
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (-0.58 + bounce * 1.15) * w);
     applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, (-0.26 - driving * 0.14) * w);
-    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, (-0.72 + bounce * 1.55) * w);
+    applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, (-0.74 + bounce * 1.72) * w);
+    applyCharAxisDelta(inst.model, b.rHand, 1, 0, 0, (0.28 + wristPush) * w);
     // Protective off-arm shielding the ball from defenders
     applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, (-0.48 - driving * 0.18) * w);
     applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, (0.28 + driving * 0.24) * w);
@@ -735,25 +755,30 @@ export function updateSkinnedPlayerAnimation(
     applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, -1.25);
   }
 
-  // B) Authentic Jump-Shot Release + Gooseneck Wrist Flick + Airborne Extension!
+  // B) Authentic Signature Jump-Shot Forms (Classic / Curry Quick / Durant High / Dirk One-Leg Fadeaway!)
   if (pb.shoot > 0.02) {
     const w = pb.shoot;
     const airFactor = THREE.MathUtils.clamp(actor.z / 0.55, 0, 1);
-    applyCharAxisDelta(inst.model, b.spine2, 1, 0, 0, (-0.14 - airFactor * 0.10) * w);
+    const style = actor.shotStyle ?? 'classic';
+    const leanBack = style === 'fade_dirk' ? -0.34 : style === 'high_durant' ? -0.18 : -0.14;
+    const armLift = style === 'high_durant' ? -2.56 : style === 'quick_curry' ? -2.18 : -2.34;
+
+    applyCharAxisDelta(inst.model, b.spine2, 1, 0, 0, (leanBack - airFactor * 0.10) * w);
     // High shooting arm with crisp gooseneck wrist follow-through
-    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (-2.32 - airFactor * 0.12) * w);
+    applyCharAxisDelta(inst.model, b.rUpperArm, 1, 0, 0, (armLift - airFactor * 0.12) * w);
     applyCharAxisDelta(inst.model, b.rUpperArm, 0, 0, 1, -0.12 * w);
     applyCharAxisDelta(inst.model, b.rForearm, 1, 0, 0, (-0.28 + airFactor * 0.22) * w);
-    applyCharAxisDelta(inst.model, b.rHand, 1, 0, 0, 0.64 * w);
+    applyCharAxisDelta(inst.model, b.rHand, 1, 0, 0, 0.68 * w);
     // Left guide hand supporting cleanly beside release then peeling softly away
     applyCharAxisDelta(inst.model, b.lUpperArm, 1, 0, 0, (-1.88 + airFactor * 0.18) * w);
     applyCharAxisDelta(inst.model, b.lUpperArm, 0, 0, 1, (0.20 + airFactor * 0.14) * w);
     applyCharAxisDelta(inst.model, b.lForearm, 1, 0, 0, -0.48 * w);
-    // Natural airborne jumper leg sweep
+    // Natural airborne jumper leg sweep (Dirk one-legged kick-out if fade_dirk!)
     if (airFactor > 0.12) {
-      applyCharAxisDelta(inst.model, b.rThigh, 1, 0, 0, -0.22 * airFactor * w);
-      applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, 0.14 * airFactor * w);
-      applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.28 * airFactor * w);
+      const kick = style === 'fade_dirk' ? -0.68 : -0.22;
+      applyCharAxisDelta(inst.model, b.rThigh, 1, 0, 0, kick * airFactor * w);
+      applyCharAxisDelta(inst.model, b.lThigh, 1, 0, 0, (style === 'fade_dirk' ? 0.24 : 0.14) * airFactor * w);
+      applyCharAxisDelta(inst.model, b.lCalf, 1, 0, 0, 0.30 * airFactor * w);
     }
   }
 

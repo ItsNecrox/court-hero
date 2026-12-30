@@ -43,6 +43,7 @@ function makeActor(params: {
   skinTone?: string;
   hairColor?: string;
   headbandColor?: string | null;
+  position?: PlayerProfile['position'];
   speed?: number;
   cutDelay?: number;
   skillRating?: number;
@@ -71,6 +72,7 @@ function makeActor(params: {
     headbandColor: params.headbandColor ?? null,
     jerseyColor: params.jerseyColor,
     accentColor: params.accentColor,
+    position: params.position,
     speed: params.speed ?? 3.6,
     cutDelay: params.cutDelay ?? 0.25,
     skillRating: params.skillRating ?? 72,
@@ -186,12 +188,14 @@ export function createPlayScenario(params: {
       skinTone: player.appearance.skinTone,
       hairColor: player.appearance.hairColor,
       headbandColor: player.appearance.headbandColor,
+      position: player.position,
       speed: heroSpeed,
       skillRating: player.ovr,
     });
 
   const makeMate = (slot: number, x: number, y: number, tx: number, ty: number, hasBall = false) => {
     const realMate = roster && roster.length > 0 ? roster[(slot - 1) % roster.length] : null;
+    const fallbackPositions: Array<PlayerProfile['position']> = ['PG', 'SG', 'SF', 'PF', 'C'];
     return makeActor({
       id: `mate_${slot}`,
       name: realMate ? realMate.name : pick(TEAMMATE_NAMES, seed + slot * 5),
@@ -207,6 +211,7 @@ export function createPlayScenario(params: {
       accentColor: offAccent,
       skinTone: realMate?.skinTone,
       hairColor: realMate?.hairColor,
+      position: realMate?.position ?? fallbackPositions[(slot + seed) % fallbackPositions.length],
       speed: mateSpeed,
       cutDelay: 0.18 + slot * 0.1,
       skillRating: realMate

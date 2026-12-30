@@ -468,6 +468,51 @@ class ArenaAudioEngine {
     osc.start(t);
     osc.stop(t + 0.045);
   }
+
+  /** Authentic European / South American arena bass-drum rhythmic chant (ACB, EuroLeague, Serbia, Argentina!) */
+  public euroDrumChant(): void {
+    const ctx = this.ready();
+    const vol = this.ambientGain * 0.9;
+    if (!ctx || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    const beats = [0, 0.24, 0.48, 0.82, 1.06];
+    for (const offset of beats) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(118, t + offset);
+      osc.frequency.exponentialRampToValueAtTime(42, t + offset + 0.16);
+      gain.gain.setValueAtTime(0.001, t + offset);
+      gain.gain.linearRampToValueAtTime(0.24 * vol, t + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.19);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.2);
+    }
+  }
+
+  /** Epic activation sound when triggering Takeover mode! */
+  public takeoverIgnite(): void {
+    const ctx = this.ready();
+    const vol = this.sfxGain;
+    if (!ctx || vol <= 0.01) return;
+    const t = ctx.currentTime;
+    const notes = [220, 329.63, 440, 659.25];
+    notes.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const st = t + idx * 0.045;
+      osc.frequency.setValueAtTime(f, st);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.04, st + 0.35);
+      gain.gain.setValueAtTime(0.001, st);
+      gain.gain.linearRampToValueAtTime(0.11 * vol, st + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, st + 0.38);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(st);
+      osc.stop(st + 0.4);
+    });
+  }
 }
 
 export const audio = new ArenaAudioEngine();

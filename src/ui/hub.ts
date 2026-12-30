@@ -69,6 +69,13 @@ import {
   selectVeteranMentor,
   updateVisualGear,
 } from '../sim/v6Systems.ts';
+import {
+  computeHotZones,
+  ensureLivingWorldState,
+  getActiveDynamicDuo,
+  getDailyClutchChallenge,
+  isDailyChallengeCompletedToday,
+} from '../sim/livingWorld.ts';
 
 export type HubTab = 'matchday' | 'training' | 'shop' | 'league' | 'career';
 
@@ -183,12 +190,16 @@ export function renderCareerHub(
     onPlayDrill: (skill: SkillKey) => void;
     onPlayShootaround: () => void;
     onPlayTutorial: () => void;
+    onPlayStreetball: () => void;
+    onPlayDunkContest: () => void;
+    onPlayDailyChallenge: () => void;
     onSwitchSlot: (slot: CareerSlotIndex) => void;
     onImportCareer: (imported: CareerState) => void;
     onStateChanged: () => void;
     onResetCareer: () => void;
   },
 ): void {
+  ensureLivingWorldState(career);
   let activeTab: HubTab = initialTab;
   let explorerFilter: 'ruta' | 'Europa' | 'América' | 'Asia-Oceanía' | 'elite' = 'ruta';
 
@@ -368,10 +379,13 @@ export function renderCareerHub(
             <div style="display:flex;gap:0.45rem;flex-wrap:wrap;justify-content:flex-end;">
               ${
                 !loadGameSettings().tutorialCompleted
-                  ? `<button type="button" id="hero-tutorial-btn" class="btn btn-gold" style="font-size:0.8rem;">🎓 Tutorial 3D (60s)</button>`
-                  : `<button type="button" id="hero-tutorial-btn" class="btn btn-ghost" style="font-size:0.78rem;">🎓 Tutorial 3D</button>`
+                  ? `<button type="button" id="hero-tutorial-btn" class="btn btn-gold" style="font-size:0.78rem;">🎓 Tutorial 3D</button>`
+                  : `<button type="button" id="hero-tutorial-btn" class="btn btn-ghost" style="font-size:0.76rem;">🎓 Tutorial</button>`
               }
-              <button type="button" id="hero-shootaround-btn" class="btn btn-secondary" style="font-size:0.8rem;">🏀 Pista Libre</button>
+              <button type="button" id="hero-shootaround-btn" class="btn btn-secondary" style="font-size:0.78rem;">🏀 Pista Libre</button>
+              <button type="button" id="hero-streetball-btn" class="btn btn-secondary" style="font-size:0.78rem;border-color:rgba(245,158,11,0.55);color:#fde68a;">🌅 Streetball 3v3</button>
+              <button type="button" id="hero-dunk-btn" class="btn btn-secondary" style="font-size:0.78rem;border-color:rgba(232,93,34,0.55);">🏆 Mates 3D</button>
+              <button type="button" id="hero-daily-btn" class="btn ${isDailyChallengeCompletedToday() ? 'btn-ghost' : 'btn-gold'}" style="font-size:0.78rem;" title="${getDailyClutchChallenge().title}: ${getDailyClutchChallenge().subtitle}">${isDailyChallengeCompletedToday() ? '⚡ Reto Diario ✓' : '⚡ Reto Diario'}</button>
               ${
                 activeTab !== 'matchday'
                   ? `<button type="button" id="hero-go-matchday-btn" class="btn btn-primary hero-play-cta">Ir a Partido</button>`
@@ -426,6 +440,24 @@ export function renderCareerHub(
       audio.unlock();
       audio.uiClick();
       callbacks.onPlayShootaround();
+    });
+
+    root.querySelector('#hero-streetball-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayStreetball();
+    });
+
+    root.querySelector('#hero-dunk-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.uiClick();
+      callbacks.onPlayDunkContest();
+    });
+
+    root.querySelector('#hero-daily-btn')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.whistle();
+      callbacks.onPlayDailyChallenge();
     });
 
     root.querySelector('#hub-settings-btn')?.addEventListener('click', () => {
@@ -1485,15 +1517,101 @@ export function renderCareerHub(
   }
 
   function renderCareerTab(container: HTMLElement): void {
+    ensureLivingWorldState(career);
     const ct = career.careerTotals;
     const p = career.player;
     const fam = FAMILY_STAGE_META[career.familyStage];
     const currentHomeDef = HOUSING_DEFS.find((h) => h.tier === career.home.tier) ?? HOUSING_DEFS[0];
     const myTeam = getTeamInCareer(career, career.teamId).team;
+    const hotZones = computeHotZones(career.shotChart);
+    const duo = getActiveDynamicDuo(career);
+    const rb = career.recordBook!;
+    const swaps = career.jerseySwaps ?? [];
+    const shotStyles: Array<{ id: NonNullable<CareerState['shotStyle']>; label: string; desc: string }> = [
+      { id: 'classic', label: 'Clásico Pro', desc: 'Equilibrado y fluido' },
+      { id: 'quick_curry', label: 'Rápido Curry', desc: 'Suelta relámpago 1-tiempo' },
+      { id: 'high_durant', label: 'Arco Alto Durant', desc: 'Punto alto casi intaponable' },
+      { id: 'fade_dirk', label: 'Fadeaway Dirk', desc: 'Un pie atrás + arco suave' },
+    ];
 
     container.innerHTML = `
       <div class="hub-grid-main">
         <div style="display:flex;flex-direction:column;gap:1rem;">
+          <section class="panel" style="border-color:rgba(56,189,248,0.4);background:linear-gradient(135deg, rgba(56,189,248,0.08), rgba(16,20,28,0.96));">
+            <h2 class="panel-title">🔥 Mecánica de Tiro 3D y Universo Vivo</h2>
+            <div style="display:grid;gap:0.75rem;">
+              <div>
+                <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;color:var(--ink-secondary);margin-bottom:0.35rem;">Estilo de Lanzamiento Signature (Animación 3D en Pista)</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.45rem;">
+                  ${shotStyles
+                    .map(
+                      (st) => `
+                    <button type="button" class="btn ${career.shotStyle === st.id ? 'btn-secondary' : 'btn-ghost'} shot-style-btn" data-shot-style="${st.id}" style="flex-direction:column;gap:0.1rem;padding:0.45rem 0.55rem;${career.shotStyle === st.id ? 'border-color:var(--accent-leather);color:var(--ink-primary);background:rgba(232,93,34,0.16);' : ''}">
+                      <strong style="font-size:0.8rem;">${st.label}</strong>
+                      <span style="font-size:0.7rem;color:var(--ink-secondary);">${st.desc}</span>
+                    </button>`,
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <div class="live-box-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
+                <div class="live-stat-cell">
+                  <strong style="font-size:0.95rem;color:${duo ? 'var(--accent-swish)' : 'var(--ink-secondary)'};">${duo ? `${duo.nickname} (${duo.level}%)` : 'Sin Dúo Activo'}</strong>
+                  <span>${duo ? `Con #${duo.mateNumber} ${duo.mateName}` : 'Asiste y juega con tus estrellas'}</span>
+                </div>
+                <div class="live-stat-cell">
+                  <strong style="font-size:0.95rem;color:#fbbf24;">🌅 ${career.streetballWins ?? 0}V · 🏆 ${career.dunkContestTrophies ?? 0}</strong>
+                  <span>Streetball 3v3 · Mates 3D</span>
+                </div>
+              </div>
+
+              <div>
+                <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;color:var(--ink-secondary);margin-bottom:0.35rem;">Zonas Calientes (Hot Zones · +8% Acierto en Pista)</div>
+                <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                  ${hotZones
+                    .map(
+                      (z) => `<span style="font-size:0.73rem;padding:0.25rem 0.55rem;border-radius:999px;border:1px solid ${z.isHot ? '#f97316' : 'var(--border-subtle)'};background:${z.isHot ? 'rgba(249,115,22,0.18)' : 'var(--bg-arena)'};color:${z.isHot ? '#fdba74' : 'var(--ink-secondary)'};">${z.isHot ? '🔥 ' : ''}${z.label}: ${z.attempted > 0 ? `${z.pct}% (${z.made}/${z.attempted})` : '—'}</span>`,
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <div>
+                <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;color:var(--ink-secondary);margin-bottom:0.35rem;">📖 Libro de Récords de la Liga</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.45rem;">
+                  <div style="padding:0.45rem 0.6rem;background:var(--bg-arena);border-radius:6px;border:1px solid var(--border-subtle);font-size:0.78rem;">
+                    <strong>${rb.singleGamePoints.value} PTS</strong> · Puntos/Partido
+                    <div style="font-size:0.72rem;color:var(--accent-gold);">${rb.singleGamePoints.holder}${rb.singleGamePoints.season > 0 ? ` (T${rb.singleGamePoints.season})` : ''}</div>
+                  </div>
+                  <div style="padding:0.45rem 0.6rem;background:var(--bg-arena);border-radius:6px;border:1px solid var(--border-subtle);font-size:0.78rem;">
+                    <strong>${rb.singleGameThrees.value} 3PT</strong> · Triples/Partido
+                    <div style="font-size:0.72rem;color:var(--accent-gold);">${rb.singleGameThrees.holder}${rb.singleGameThrees.season > 0 ? ` (T${rb.singleGameThrees.season})` : ''}</div>
+                  </div>
+                  <div style="padding:0.45rem 0.6rem;background:var(--bg-arena);border-radius:6px;border:1px solid var(--border-subtle);font-size:0.78rem;">
+                    <strong>${rb.singleGameAssists.value} AST</strong> · Asistencias/Partido
+                    <div style="font-size:0.72rem;color:var(--accent-gold);">${rb.singleGameAssists.holder}${rb.singleGameAssists.season > 0 ? ` (T${rb.singleGameAssists.season})` : ''}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;color:var(--ink-secondary);margin-bottom:0.35rem;">👕 Colección de Camisetas Intercambiadas (${swaps.length})</div>
+                ${
+                  swaps.length === 0
+                    ? `<p style="margin:0;font-size:0.78rem;color:var(--ink-secondary);">Firma 18+ puntos o 5+ asistencias en un partido para intercambiar camiseta con la estrella rival.</p>`
+                    : `<div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                        ${swaps
+                          .map(
+                            (sw) => `<span style="font-size:0.74rem;padding:0.28rem 0.55rem;border-radius:6px;background:var(--bg-arena);border-left:3px solid ${sw.teamColor};"><strong>#${sw.number} ${sw.playerName}</strong> <span style="color:var(--ink-muted);">(${sw.teamName} · T${sw.season})</span></span>`,
+                          )
+                          .join('')}
+                      </div>`
+                }
+              </div>
+            </div>
+          </section>
+
           <section class="panel">
             <h2 class="panel-title">🏡 Vida Personal, Vivienda y Familia</h2>
             <div style="display:grid;gap:0.65rem;">
@@ -1691,6 +1809,17 @@ export function renderCareerHub(
         </div>
       </div>
     `;
+
+    container.querySelectorAll<HTMLButtonElement>('.shot-style-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.uiClick();
+        const styleId = btn.dataset.shotStyle as NonNullable<CareerState['shotStyle']>;
+        career.shotStyle = styleId;
+        callbacks.onStateChanged();
+        showToast(`🏀 Mecánica de tiro 3D equipada: ${btn.querySelector('strong')?.textContent ?? styleId}`);
+        paint();
+      });
+    });
 
     container.querySelectorAll<HTMLButtonElement>('.home-buy-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

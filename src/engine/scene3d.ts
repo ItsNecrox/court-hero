@@ -26,8 +26,11 @@ import {
   updateShotClockCanvas,
 } from './textures3d.ts';
 import { loadGameSettings, type GraphicsQuality } from '../sim/settings.ts';
+import { VerletBasketballNet3D } from './netCloth3d.ts';
+import { StadiumAtmosphereFX } from './crowdVivo3d.ts';
+import { buildBackcourtFullArena3D } from './fullCourtExt3d.ts';
 
-export type CameraMode3D = 'score_hero' | 'courtside' | 'broadcast' | 'preview';
+export type CameraMode3D = 'score_hero' | 'courtside' | 'broadcast' | 'preview' | 'backboard_replay';
 export type JuiceVfxKind = 'green_swish' | 'dunk' | 'crossover' | 'confetti';
 
 export interface Stage3DOptions {
@@ -58,14 +61,12 @@ interface VfxParticle {
 
 /**
  * Photorealistic 3D Broadcast WebGL Basketball Stage powered by Three.js:
- * - Studio Arena IBL (PMREMGenerator + RoomEnvironment) + ACES Filmic Tone Mapping + Selective UnrealBloomPass + Hardware MSAA
- * - 2048x2048 Photographic Varnished Maple Hardwood with 512px Clearcoat Physical reflections
- * - Photorealistic 3D Stadium Architecture: Tempered Glass Courtside Barrier, Official LED Scorer's Table,
- *   VIP Skyboxes, Vomitories, Textured Championship & Retired-Jersey Banners & 4-Sided Jumbotron Cube
- * - Physical Breakaway Rim Flex + Alpha-Woven Braided Nylon Net with Elastic Swish Physics
- * - Realistic 1.98m Microsoft Rocketbox 3D Athletes with Custom 3D Sneakers, Sleeves & Biomechanical Animations
- * - 3D VFX Particle Bursts (Green Swish Sparks, Dunk Shockwave, Crossover Chalk, Victory Confetti) & Dynamic Ball Trail
- * - Stable Camera-Lock during Score! Hero Swiping + Courtside & Broadcast TV Cameras + Orbital Replay + FOV Kick
+ * - Studio Arena IBL (PMREMGenerator + RoomEnvironment) + ACES Filmic Tone Mapping + Selective Half-Res UnrealBloom + Auto-FPS Governor
+ * - 360° Full-Court 28x15m Arena (opposite hoop, backcourt hardwood, center circle) + Golden-Hour Outdoor Streetball 3v3 mode
+ * - Real-Time 3D Verlet Cloth Basketball Net colliding physically with the 3D ball + Breakaway Hydraulic Rim Flex
+ * - Live Stadium Atmosphere (Camera Flashes, Playoff Rally Towels) + Real Rocketbox Human Sideline Official
+ * - Realistic 1.98m Microsoft Rocketbox 3D Athletes with Position Morphology, Hand-to-Ball Tracking, Custom 3D Gear & VFX
+ * - Multi-Camera Choreography: Score! Hero Camera-Lock, Courtside, Broadcast TV & Behind-the-Backboard Slow-Mo Replay
  */
 export class CourtStage3D {
   private container: HTMLElement;
@@ -99,6 +100,7 @@ export class CourtStage3D {
   private lastScoreKey = '';
 
   private playerRigs = new Map<string, PlayerRig3D>();
+  private sidelineRefRig: PlayerRig3D | null = null;
   private ballMesh: THREE.Mesh | null = null;
   private ballShadow: THREE.Mesh | null = null;
   private ballFireHalo: THREE.Mesh | null = null;
@@ -115,16 +117,23 @@ export class CourtStage3D {
   private vfxPosArr: Float32Array | null = null;
   private vfxColArr: Float32Array | null = null;
 
-  // Reactive Arena Celebration LED Rings & Breakaway Hydraulic Rim Pivot
+  // Reactive Arena Celebration LED Rings, Breakaway Rim Pivot, Verlet Cloth Net & Atmosphere FX
   private arenaAccentMats: THREE.MeshBasicMaterial[] = [];
   private arenaBaseAccentHex = 0xe6b325;
   private arenaCelebrationTimer = 0;
   private arenaCelebrationHex = 0x22e58b;
   private disposableTextures: THREE.Texture[] = [];
   private rimPivotGroup: THREE.Group | null = null;
+  private verletNet: VerletBasketballNet3D | null = null;
+  private atmosphereFX: StadiumAtmosphereFX | null = null;
+  private readonly tmpBallLocal = new THREE.Vector3();
+  private readonly tmpBallVel = new THREE.Vector3();
 
-  private netMesh: THREE.Mesh | null = null;
-  private netBasePositions: Float32Array | null = null;
+  // Auto-FPS Governor (drops heavy post-processing smoothly if device stays below ~28 FPS)
+  private fpsAccumDt = 0;
+  private fpsFrames = 0;
+  private fpsGovernorDone = false;
+
   private backboardMat: THREE.MeshPhysicalMaterial | null = null;
   private backboardTexNormal: THREE.CanvasTexture | null = null;
   private backboardTexBuzzer: THREE.CanvasTexture | null = null;
@@ -241,13 +250,16 @@ export class CourtStage3D {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 4.4);
       this.arenaCelebrationTimer = 1.85;
       this.arenaCelebrationHex = 0xff6a1a;
+      this.atmosphereFX?.burstFlashes(24);
     } else if (kind === 'green_swish') {
       if (!this.reducedMotion) this.fovKick = Math.max(this.fovKick, 2.2);
       this.arenaCelebrationTimer = 1.45;
       this.arenaCelebrationHex = 0x22e58b;
+      this.atmosphereFX?.burstFlashes(14);
     } else if (kind === 'confetti') {
       this.arenaCelebrationTimer = 2.4;
       this.arenaCelebrationHex = 0xf5b700;
+      this.atmosphereFX?.burstFlashes(30);
     }
 
     const originX = worldPos?.x ?? HOOP_POS.x;
@@ -491,18 +503,68 @@ export class CourtStage3D {
 
     // Deep arena concrete floor surrounding the court
     const outerFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(70, 70),
-      new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.92 }),
+      new THREE.PlaneGeometry(82, 82),
+      new THREE.MeshStandardMaterial({ color: options.arenaStyle === 'streetball' ? 0x1e293b : 0x0b0e14, roughness: 0.92 }),
     );
     outerFloor.rotation.x = -Math.PI / 2;
-    outerFloor.position.y = -0.02;
+    outerFloor.position.set(0, -0.02, 10);
     scene.add(outerFloor);
 
     // 4. Pro Hydraulic NBA/FIBA Basketball Hoop, Stitched Vinyl Stanchion, Glass Backboard & Live 3D LED Shot Clock
     this.buildHoopRig(scene, options.homeColor, options.homeShort);
 
-    // 5. Photorealistic Stadium Bowl, LED Ribbon Boards, Broadcast Cameras, Contoured Benches & Volumetric Spotlights
-    this.buildArenaArchitecture(scene, options);
+    // 4b. Full-Court 28m Extension (opposite hoop, backcourt hardwood, center circle) for 360° Broadcast/Replay views!
+    buildBackcourtFullArena3D(scene, {
+      homeColor: options.homeColor,
+      awayColor: options.awayColor,
+      homeShort: options.homeShort,
+      isGym,
+      isStreetball: options.arenaStyle === 'streetball',
+    });
+
+    // 5. Photorealistic Stadium Bowl (skipped on outdoor Streetball so sunset skybox shines!) + Live Atmosphere FX
+    if (options.arenaStyle !== 'streetball') {
+      this.buildArenaArchitecture(scene, options);
+    }
+    this.atmosphereFX = new StadiumAtmosphereFX(scene, {
+      homeColor: options.homeColor,
+      awayColor: options.awayColor,
+      isDerby: Boolean(options.isDerby),
+      isStreetball: options.arenaStyle === 'streetball',
+      isGym,
+    });
+
+    // 5b. Real Rocketbox Human Sideline Official (uses authentic 7,399-vert human rig, NEVER primitive boxes!)
+    if (options.arenaStyle !== 'streetball' && options.cameraMode !== 'preview') {
+      const refRig = createPlayerRig3D({
+        id: '__referee__',
+        name: 'Árbitro',
+        number: 0,
+        team: 'defense',
+        isHero: false,
+        pos: { x: -8.25, y: 4.9 },
+        vel: { x: 0, y: 0 },
+        targetPos: { x: -8.25, y: 4.9 },
+        z: 0,
+        vz: 0,
+        facing: 1,
+        hasBall: false,
+        pose: 'idle',
+        poseTimer: 0,
+        skinTone: '#d9a47c',
+        hairColor: '#25211e',
+        headbandColor: null,
+        jerseyColor: '#94a3b8',
+        accentColor: '#111827',
+        shoePrimary: '#111827',
+        shoeAccent: '#e2e8f0',
+        speed: 2.0,
+        cutDelay: 0,
+        skillRating: 80,
+      });
+      scene.add(refRig.root);
+      this.sidelineRefRig = refRig;
+    }
 
     // 6. Spinning 3D Pebbled Leather PBR Basketball + Contact Shadow + On-Fire Glow
     this.ballTexStandard = createBasketballTexture(false);
@@ -860,24 +922,12 @@ export class CourtStage3D {
     rimMesh.castShadow = true;
     rimPivot.add(rimMesh);
 
-    // Vertex-Deforming 3D Alpha-Woven Braided Nylon Net (real braided cords + knots, zero wireframe look!)
+    // Real-Time 3D Verlet Cloth Basketball Net (84 interconnected nylon cord nodes colliding with the 3D ball!)
     const netTex = createWovenNetTexture();
     this.disposableTextures.push(netTex);
-    const netGeo = new THREE.CylinderGeometry(RIM_RADIUS * 0.96, RIM_RADIUS * 0.56, 0.46, 22, 8, true);
-    const netMat = new THREE.MeshStandardMaterial({
-      map: netTex,
-      alphaTest: 0.12,
-      transparent: true,
-      opacity: 0.96,
-      roughness: 0.78,
-      metalness: 0.02,
-      side: THREE.DoubleSide,
-    });
-    const netMesh = new THREE.Mesh(netGeo, netMat);
-    netMesh.position.set(0, -0.24, rimOffsetZ);
-    rimPivot.add(netMesh);
-    this.netMesh = netMesh;
-    this.netBasePositions = new Float32Array((netGeo.attributes.position as THREE.BufferAttribute).array);
+    const verletNet = new VerletBasketballNet3D(netTex);
+    rimPivot.add(verletNet.mesh);
+    this.verletNet = verletNet;
 
     hoopGroup.add(rimPivot);
     scene.add(hoopGroup);
@@ -1684,33 +1734,83 @@ export class CourtStage3D {
       }
     }
 
-    // 5. Physical Breakaway Hydraulic Rim Flex & Vertex-Deforming Woven Nylon Net Ripple!
+    // 5. Physical Breakaway Hydraulic Rim Flex & Real-Time 3D Verlet Cloth Basketball Net!
     if (this.rimPivotGroup) {
       const rattle = clamp(state.ball.rimRattle, 0, 1.4);
       const flexAngle = rattle > 0.01 ? (0.14 * rattle + Math.sin(state.time * 38) * 0.085 * rattle) : 0;
       this.rimPivotGroup.rotation.x = lerp(this.rimPivotGroup.rotation.x, flexAngle, clamp(dt * 24, 0, 1));
     }
 
-    if (this.netMesh && this.netBasePositions) {
-      const geo = this.netMesh.geometry;
-      const posAttr = geo.attributes.position as THREE.BufferAttribute;
-      const ripple = Math.min(1.6, Math.abs(state.ball.netWave) * 1.4);
-      const arr = posAttr.array as Float32Array;
-      for (let i = 0; i < arr.length; i += 3) {
-        const bx = this.netBasePositions[i];
-        const by = this.netBasePositions[i + 1];
-        const bz = this.netBasePositions[i + 2];
-        const downFactor = clamp((0.23 - by) / 0.46, 0, 1);
-        const swell = ripple > 0.01 ? Math.sin(state.time * 28 - downFactor * 4) * ripple * 0.16 * downFactor : 0;
-        const flare = 1 + swell + ripple * 0.14 * downFactor;
-        arr[i] = bx * flare;
-        arr[i + 1] = by + ripple * 0.07 * downFactor;
-        arr[i + 2] = bz * flare;
-      }
-      posAttr.needsUpdate = true;
+    if (this.verletNet && this.rimPivotGroup) {
+      this.tmpBallLocal.set(state.ball.pos.x, Math.max(0.135, state.ball.pos.z), state.ball.pos.y);
+      this.rimPivotGroup.worldToLocal(this.tmpBallLocal);
+      this.tmpBallVel.set(state.ball.vel.x, state.ball.vel.z, state.ball.vel.y);
+      this.verletNet.step(
+        dt * (state.replayActive ? 0.42 : 1.0),
+        this.tmpBallLocal,
+        this.tmpBallVel,
+        state.ball.netWave,
+        state.ball.rimRattle,
+      );
     }
 
-    // 6. Animate Twinkling Crowd Camera Flashes, Reactive Celebration LED Rings & Spotlight Sweep
+    // 5b. Animate Real Rocketbox Human Sideline Official (watches ball & raises arm on baskets!)
+    if (this.sidelineRefRig) {
+      const refY = clamp(state.ball.pos.y * 0.65 + 1.8, 2.2, 8.8);
+      updatePlayerRig3D(
+        this.sidelineRefRig,
+        {
+          id: '__referee__',
+          name: 'Árbitro',
+          number: 0,
+          team: 'defense',
+          isHero: false,
+          pos: { x: -8.25, y: refY },
+          vel: { x: 0, y: 0 },
+          targetPos: { x: -8.25, y: refY },
+          z: 0,
+          vz: 0,
+          facing: 1,
+          hasBall: false,
+          pose: state.ball.scored ? 'celebrate' : 'idle',
+          poseTimer: 0,
+          skinTone: '#d9a47c',
+          hairColor: '#25211e',
+          headbandColor: null,
+          jerseyColor: '#94a3b8',
+          accentColor: '#111827',
+          shoePrimary: '#111827',
+          shoeAccent: '#e2e8f0',
+          speed: 2.0,
+          cutDelay: 0,
+          skillRating: 80,
+        },
+        state.time,
+        false,
+        dt,
+      );
+    }
+
+    // 6. Live Crowd Atmosphere (Camera Flashes, Playoff Rally Towels) + Celebration LED Rings + Spotlights
+    if (this.atmosphereFX) {
+      this.atmosphereFX.update(dt, state.time, state.crowdExcitement, Boolean(state.isDerby ?? this.isDerby));
+    }
+
+    // Auto-FPS Governor: if composer drops a weak GPU below ~26 FPS over 45 frames, step down cleanly
+    if (!this.fpsGovernorDone && this.composer) {
+      this.fpsAccumDt += dt;
+      this.fpsFrames += 1;
+      if (this.fpsFrames >= 45) {
+        this.fpsGovernorDone = true;
+        if (this.fpsAccumDt / this.fpsFrames > 0.039) {
+          this.bloomPass?.dispose();
+          this.composer.dispose();
+          this.composer = null;
+          this.bloomPass = null;
+        }
+      }
+    }
+
     if (this.flashPoints && this.flashBaseColors && this.flashSeeds) {
       const colAttr = this.flashPoints.geometry.attributes.color as THREE.BufferAttribute;
       const arr = colAttr.array as Float32Array;
@@ -1969,6 +2069,10 @@ export class CourtStage3D {
       const cz = hero?.pos.y ?? 6.1;
       desiredPos.set(cx + Math.sin(angle) * 2.9, 1.65, cz + Math.cos(angle) * 2.9);
       desiredLook.set(cx, 1.25, cz);
+    } else if (this.cameraMode === 'backboard_replay') {
+      // Iconic ESPN / NBA TV Behind-the-Backboard Replay Cam looking right through the clear glass at the shooter/dunker!
+      desiredPos.set(clamp(b.pos.x * 0.28, -0.75, 0.75), 3.68, 0.22);
+      desiredLook.set(lerp(HOOP_POS.x, b.pos.x, 0.45), lerp(2.65, b.pos.z, 0.4), lerp(HOOP_POS.y + 1.8, b.pos.y, 0.48));
     } else if (state.replayActive) {
       // Smooth 3D Highlight Orbital TV Replay sweeping cleanly around the hoop & finish
       const angle = state.time * 1.15;
@@ -2338,6 +2442,10 @@ export class CourtStage3D {
       tex.dispose();
     }
     this.disposableTextures = [];
+    this.verletNet?.dispose();
+    this.verletNet = null;
+    this.atmosphereFX?.dispose();
+    this.atmosphereFX = null;
     this.bloomPass?.dispose();
     this.composer?.dispose();
     this.composer = null;

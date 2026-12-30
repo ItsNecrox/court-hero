@@ -1,5 +1,7 @@
-import type { Vec2, Vec3 } from '../types/game.ts';
-import { BACKBOARD_Y, BALL_RADIUS, GRAVITY, HOOP_POS, RIM_RADIUS, clamp } from './math.ts';
+import type { CourtActor, Vec2, Vec3 } from '../types/game.ts';
+import { BACKBOARD_Y, BALL_RADIUS, COURT_HALF_WIDTH, COURT_LENGTH, GRAVITY, HOOP_POS, RIM_RADIUS, clamp } from './math.ts';
+
+export const FIXED_PHYSICS_DT = 1 / 120;
 
 export type BallFlightMode = 'held' | 'pass' | 'bounce_pass' | 'lob' | 'shot' | 'loose' | 'dunk';
 
@@ -9,6 +11,8 @@ export interface BallState {
   /** Lateral curve acceleration (m/s^2) for Score! Hero curved passes & shots */
   curveAccel: Vec2;
   spin: number;
+  /** Authentic basketball backspin (0..2.5): softens rim/glass contact for realistic shooter's roll! */
+  backspin?: number;
   mode: BallFlightMode;
   holderId: string | null;
   targetActorId: string | null;
@@ -33,6 +37,7 @@ export function createInitialBall(holderId: string | null, pos: Vec3): BallState
     vel: { x: 0, y: 0, z: 0 },
     curveAccel: { x: 0, y: 0 },
     spin: 0,
+    backspin: 1.0,
     mode: 'held',
     holderId,
     targetActorId: null,
@@ -228,13 +233,41 @@ export interface PhysicsStepCallbacks {
 }
 
 /**
- * Advances 3D basketball physics by dt seconds with curve acceleration, bounce passes,
- * tempered glass bank shots, 3D torus rim-roll / shooter's roll, swish, and net spring dynamics.
+ * Advances 3D basketball physics using 120Hz fixed sub-stepping for tunnel-free rim/glass contacts,
+ * backspin shooter's roll, curve acceleration, bounce passes, and net spring dynamics.
  */
 export function stepBallPhysics(
   ball: BallState,
   dt: number,
   callbacks: PhysicsStepCallbacks = {},
+): void {
+  const safeTotal = clamp(dt, 0.0005, 0.08);
+  const subSteps = Math.max(1, Math.min(8, Math.ceil(safeTotal / FIXED_PHYSICS_DT)));
+  const subDt = safeTotal / subSteps;
+
+  // Trail ages once per frame (not per substep) to keep trail density smooth across refresh rates
+  for (const pt of ball.trail) {
+    pt.age += safeTotal;
+  }
+  ball.trail = ball.trail.filter((pt) => pt.age < 0.42);
+  if (
+    ball.mode === 'shot' ||
+    ball.mode === 'lob' ||
+    ball.mode === 'pass' ||
+    ball.mode === 'bounce_pass'
+  ) {
+    ball.trail.push({ pos: { ...ball.pos }, age: 0 });
+  }
+
+  for (let s = 0; s < subSteps; s++) {
+    stepBallPhysicsSubstep(ball, subDt, callbacks);
+  }
+}
+
+function stepBallPhysicsSubstep(
+  ball: BallState,
+  dt: number,
+  callbacks: PhysicsStepCallbacks,
 ): void {
   // Elastic net spring-damper
   if (Math.abs(ball.netWave) > 0.001 || Math.abs(ball.netVel) > 0.001) {
@@ -252,19 +285,10 @@ export function stepBallPhysics(
     ball.rimRattle = Math.max(0, ball.rimRattle - dt * 3.0);
   }
 
-  for (const pt of ball.trail) {
-    pt.age += dt;
-  }
-  ball.trail = ball.trail.filter((pt) => pt.age < 0.42);
-
   if (ball.mode === 'held') return;
 
   const prevZ = ball.pos.z;
   ball.flightElapsed += dt;
-
-  if (ball.mode === 'shot' || ball.mode === 'lob' || ball.mode === 'pass' || ball.mode === 'bounce_pass') {
-    ball.trail.push({ pos: { ...ball.pos }, age: 0 });
-  }
 
   // Apply Score! Hero curve acceleration while in active flight (stops after hitting rim/floor)
   if (
@@ -276,13 +300,14 @@ export function stepBallPhysics(
     ball.vel.y += ball.curveAccel.y * dt;
   }
 
+  const backspin = ball.backspin ?? 1.0;
   ball.pos.x += ball.vel.x * dt;
   ball.pos.y += ball.vel.y * dt;
   ball.pos.z += ball.vel.z * dt;
   ball.vel.z -= GRAVITY * dt;
-  ball.spin += dt * (12 + Math.hypot(ball.curveAccel.x, ball.curveAccel.y) * 1.6);
+  ball.spin += dt * (11 + backspin * 4.5 + Math.hypot(ball.curveAccel.x, ball.curveAccel.y) * 1.6);
 
-  // Tempered Glass Backboard Collision (realistic glass bank-shot restitution & deadened spin!)
+  // Tempered Glass Backboard Collision (realistic glass bank-shot restitution & deadened backspin!)
   if (
     ball.pos.y - BALL_RADIUS <= BACKBOARD_Y &&
     ball.vel.y < 0 &&
@@ -291,17 +316,17 @@ export function stepBallPhysics(
     ball.pos.z <= 4.12
   ) {
     ball.pos.y = BACKBOARD_Y + BALL_RADIUS;
-    // Softened bank restitution channels cleanly down into the hoop cylinder
+    const spinSoften = clamp(1 - backspin * 0.12, 0.76, 1.05);
     const inTargetBox = Math.abs(ball.pos.x) <= 0.34 && ball.pos.z >= 3.12 && ball.pos.z <= 3.76;
     if (inTargetBox && ball.mode === 'shot') {
       const toHoopX = HOOP_POS.x - ball.pos.x;
       const toHoopY = HOOP_POS.y - ball.pos.y;
-      ball.vel.x = toHoopX * 1.9 + ball.vel.x * 0.25;
+      ball.vel.x = toHoopX * 1.9 + ball.vel.x * 0.25 * spinSoften;
       ball.vel.y = Math.max(0.65, toHoopY * 2.1);
       ball.vel.z = Math.min(ball.vel.z * 0.55, -0.45);
     } else {
-      ball.vel.y = Math.abs(ball.vel.y) * 0.54;
-      ball.vel.x *= 0.82;
+      ball.vel.y = Math.abs(ball.vel.y) * 0.54 * spinSoften;
+      ball.vel.x *= 0.82 * spinSoften;
       ball.vel.z *= 0.86;
     }
     ball.curveAccel = { x: 0, y: 0 };
@@ -309,7 +334,7 @@ export function stepBallPhysics(
     callbacks.onBackboard?.();
   }
 
-  // Rim & Basket scoring check when descending near rim height (with realistic shooter's-roll multi-bounce!)
+  // Rim & Basket scoring check when descending near rim height (with realistic backspin shooter's roll!)
   if ((ball.mode === 'shot' || ball.mode === 'loose') && !ball.scored) {
     const dx = ball.pos.x - HOOP_POS.x;
     const dy = ball.pos.y - HOOP_POS.y;
@@ -323,7 +348,7 @@ export function stepBallPhysics(
         ball.vel.y *= 0.24;
         ball.vel.z = Math.min(ball.vel.z, -2.5);
         ball.curveAccel = { x: 0, y: 0 };
-        ball.netVel = ball.swish ? 16.0 : 11.2;
+        ball.netVel = ball.swish ? 16.5 : 11.4;
         if (ball.swish) {
           callbacks.onSwish?.();
         } else {
@@ -337,19 +362,21 @@ export function stepBallPhysics(
         ball.rimRattle = 1.0;
         const nx = horizDist > 1e-4 ? dx / horizDist : 0;
         const ny = horizDist > 1e-4 ? dy / horizDist : 1;
-        // Authentic NBA shooter's roll: soft-arc hits near the inner edge rattle gently inward!
-        const softTouch = Math.abs(ball.vel.z) < 7.4;
-        const nearInner = horizDist < RIM_RADIUS + BALL_RADIUS * 0.22 && softTouch && ball.rimBounces <= 2;
+        // Authentic NBA shooter's roll: high backspin + soft arc grips the iron and drops inward!
+        const softTouch = Math.abs(ball.vel.z) < 7.2 + backspin * 0.65;
+        const innerMargin = BALL_RADIUS * (0.20 + clamp(backspin - 0.8, 0, 1.2) * 0.08);
+        const nearInner = horizDist < RIM_RADIUS + innerMargin && softTouch && ball.rimBounces <= 2;
         if (nearInner) {
-          const pullStrength = ball.rimBounces === 1 ? 0.85 : 1.05;
+          const pullStrength = ball.rimBounces === 1 ? 0.88 : 1.08;
           ball.vel.x = -nx * pullStrength;
           ball.vel.y = -ny * pullStrength;
-          ball.vel.z = ball.rimBounces === 1 ? 2.25 : 1.55;
+          ball.vel.z = ball.rimBounces === 1 ? 2.15 : 1.48;
           ball.pos.z = HOOP_POS.z + 0.06;
         } else {
-          ball.vel.x = nx * (1.85 + Math.abs(ball.vel.x) * 0.36);
-          ball.vel.y = ny * (2.25 + Math.abs(ball.vel.y) * 0.36);
-          ball.vel.z = Math.max(2.1, Math.abs(ball.vel.z) * 0.46);
+          const rest = clamp(1.0 - backspin * 0.10, 0.78, 1.05);
+          ball.vel.x = nx * (1.85 + Math.abs(ball.vel.x) * 0.36) * rest;
+          ball.vel.y = ny * (2.25 + Math.abs(ball.vel.y) * 0.36) * rest;
+          ball.vel.z = Math.max(2.1, Math.abs(ball.vel.z) * 0.46 * rest);
           ball.pos.z = HOOP_POS.z + 0.08;
           ball.mode = 'loose';
           ball.missed = true;
@@ -381,6 +408,43 @@ export function stepBallPhysics(
     if (ball.mode === 'shot' && !ball.scored) {
       ball.missed = true;
       ball.mode = 'loose';
+    }
+  }
+}
+
+/**
+ * Physical body-to-body separation solver so players never ghost through each other
+ * on drives, low-post seals, or Pick & Roll screens.
+ * Screener players have heavy effective mass so defenders must physically fight around them!
+ */
+export function resolvePlayerCollisions(actors: CourtActor[]): void {
+  const minRadius = 0.68;
+  for (let i = 0; i < actors.length; i++) {
+    const a = actors[i];
+    if (a.z > 0.55) continue; // airborne dunkers clear ground collisions
+    for (let j = i + 1; j < actors.length; j++) {
+      const b = actors[j];
+      if (b.z > 0.55) continue;
+      const dx = b.pos.x - a.pos.x;
+      const dy = b.pos.y - a.pos.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= minRadius || dist < 1e-4) continue;
+
+      const overlap = minRadius - dist;
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      // Planted screeners and ball-handlers hold their ground more strongly
+      const massA = (a.pose === 'screen' || a.isScreener) && a.team === 'offense' ? 4.0 : a.hasBall ? 1.45 : 1.0;
+      const massB = (b.pose === 'screen' || b.isScreener) && b.team === 'offense' ? 4.0 : b.hasBall ? 1.45 : 1.0;
+      const invTotal = 1 / (massA + massB);
+      const pushA = overlap * (massB * invTotal);
+      const pushB = overlap * (massA * invTotal);
+
+      a.pos.x = clamp(a.pos.x - nx * pushA, -COURT_HALF_WIDTH + 0.45, COURT_HALF_WIDTH - 0.45);
+      a.pos.y = clamp(a.pos.y - ny * pushA, 0.85, COURT_LENGTH - 0.6);
+      b.pos.x = clamp(b.pos.x + nx * pushB, -COURT_HALF_WIDTH + 0.45, COURT_HALF_WIDTH - 0.45);
+      b.pos.y = clamp(b.pos.y + ny * pushB, 0.85, COURT_LENGTH - 0.6);
     }
   }
 }
